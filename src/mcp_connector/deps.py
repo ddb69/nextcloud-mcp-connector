@@ -305,6 +305,7 @@ def _credentials_from_oauth(ctx: Any, base_url: str) -> Credentials:
         user=identity.nc_user,
         secret=identity.app_password,
         mode=MODE_BASIC,
+        account_id=identity.principal,
     )
 
 

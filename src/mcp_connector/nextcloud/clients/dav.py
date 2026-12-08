@@ -115,7 +115,7 @@ def safe_path(path: str) -> str:
 
 def files_url(creds: Credentials, path: str) -> str:
     """Build the WebDAV URL of a file in the user's own home."""
-    user = quote(creds.user, safe="")
+    user = quote(creds.dav_user, safe="")
     return f"{creds.base_url}{DAV_FILES_PREFIX}{user}{quote(safe_path(path), safe='/')}"
 
 
@@ -225,7 +225,7 @@ def search_scope(creds: Credentials, folder: str = "/") -> str:
     channel and the folder part runs through :func:`safe_path` first, so a search cannot
     reach into another account (threat T-01-32).
 
-    ``creds.user`` is quoted like everywhere else in this package (WR-10). This was the
+    ``creds.dav_user`` is quoted like everywhere else in this package (WR-10). This was the
     single place that wrote it into a path unquoted, which was harmless while the value
     came from the environment and stopped being harmless in the ExApp mode, where it comes
     out of ``AUTHORIZATION-APP-API``: a slash or a dot segment in the user id would have
@@ -238,7 +238,7 @@ def search_scope(creds: Credentials, folder: str = "/") -> str:
     """
     target = safe_path(folder)
     suffix = "" if target == "/" else target
-    return f"/files/{quote(creds.user, safe='')}{suffix}"
+    return f"/files/{quote(creds.dav_user, safe='')}{suffix}"
 
 
 def build_search_body(
@@ -462,7 +462,7 @@ def parse_entries(body: str | bytes, creds: Credentials) -> list[dict[str, Any]]
     question this client asks, so it is skipped instead of turned into a path that would
     later be sent back to Nextcloud.
     """
-    home = f"{DAV_FILES_PREFIX}{creds.user}"
+    home = f"{DAV_FILES_PREFIX}{creds.dav_user}"
     base_path = unquote(urlsplit(creds.base_url).path).rstrip("/")
     entries: list[dict[str, Any]] = []
     for href, props in xml.parse_multistatus(body):

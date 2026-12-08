@@ -39,6 +39,12 @@ class Credentials:
     app_id: str = ""
     app_version: str = ""
     aa_version: str = ""
+    account_id: str = ""
+
+    @property
+    def dav_user(self) -> str:
+        """Canonical DAV account ID, independent of the Basic authentication login."""
+        return self.account_id or self.user
 
     def auth(self) -> httpx.Auth:
         """Return the ``httpx.Auth`` of this mode, one fresh object per call.

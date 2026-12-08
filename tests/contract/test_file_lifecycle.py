@@ -1,5 +1,6 @@
 """Exercise the file lifecycle through the registered MCP tools and a WebDAV transport."""
 
+import base64
 import json
 from html import escape
 
@@ -36,7 +37,12 @@ async def test_csv_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def handle(request: httpx.Request) -> httpx.Response:
         nonlocal data, version, race, denied
+        assert request.headers["Authorization"] == (
+            "Basic " + base64.b64encode(b"alice@example.test:fixture").decode()
+        )
         method = request.method
+        if method != "SEARCH":
+            assert request.url.path.startswith(HOME + "/")
         if method == "PUT":
             if denied:
                 return httpx.Response(403)
@@ -72,6 +78,7 @@ async def test_csv_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
             f"<d:getetag>{escape(etag())}</d:getetag><oc:fileid>42</oc:fileid>",
         )
         if method == "SEARCH":
+            assert b"<d:href>/files/alice</d:href>" in request.content
             assert b"%clubs%" in request.content or b"<d:literal>42</d:literal>" in request.content
         else:
             assert method == "PROPFIND"
@@ -86,7 +93,12 @@ async def test_csv_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.delenv(config.ENV_FILES_UPDATE, raising=False)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
-        clients = NcClients(http, Credentials("http://nc.test/cloud", "alice", "fixture"))
+        clients = NcClients(
+            http,
+            Credentials(
+                "http://nc.test/cloud", "alice@example.test", "fixture", account_id="alice"
+            ),
+        )
         monkeypatch.setattr(deps, "resolve_clients", lambda ctx: clients)
         async with Client(mcp, raise_exceptions=False) as client:
 
@@ -95,7 +107,10 @@ async def test_csv_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
                 assert not result.is_error, result.content
                 block = result.content[0]
                 assert isinstance(block, TextContent)
-                return json.loads(block.text)
+                payload = json.loads(block.text)
+                if tool == "files_read":
+                    assert result.structured_content == payload
+                return payload
 
             monkeypatch.setenv(config.ENV_FILES_UPDATE, "on")
             missing = await client.call_tool(

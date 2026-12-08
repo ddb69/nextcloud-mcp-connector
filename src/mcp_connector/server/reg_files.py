@@ -7,6 +7,7 @@ No tool takes a user name: the identity comes from the auth channel through
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from .. import deps
@@ -59,13 +60,15 @@ async def files_read(
     max_bytes: int = files_tools.DEFAULT_MAX_BYTES,
     expected_etag: str = "",
     ctx: Context | None = None,
-) -> str:
+) -> CallToolResult:
     """Read UTF-8 text. Continue with next_offset and the returned etag as expected_etag."""
     clients = deps.resolve_clients(ctx)
-    return compact(
-        await files_tools.read(
-            clients, path=path, offset=offset, max_bytes=max_bytes, expected_etag=expected_etag
-        )
+    answer = await files_tools.read(
+        clients, path=path, offset=offset, max_bytes=max_bytes, expected_etag=expected_etag
+    )
+    return CallToolResult(
+        content=[TextContent(type="text", text=compact(answer))],
+        structured_content=answer,
     )
 
 
