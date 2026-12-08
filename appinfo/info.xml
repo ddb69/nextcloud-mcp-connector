@@ -195,7 +195,7 @@ Prérequis :
 			  - repeats it makes both of them read the comment instead.
 			-->
 			<registry>ghcr.io</registry>
-			<image>street1983nk/mcp_connector</image>
+			<image>ddb69/mcp_connector</image>
 			<image-tag>0.3.0</image-tag>
 		</docker-install>
 		<!--
