@@ -466,7 +466,7 @@ def main() -> None:
     resolved, refused = _resolved_env()
 
     # The runtime tools do not receive the resolved mapping: their configuration helpers read
-    # the process environment on each call. Copy only the three switches those tools consume,
+    # the process environment on each call. Copy only the switches those tools consume,
     # never the whole admin overlay. The values still come from the trusted start-time read,
     # not from request headers, and a changed value takes effect after one disable/enable cycle.
     # Keeping Deck management and deletion in the same path as Talk avoids a state where the
@@ -474,6 +474,7 @@ def main() -> None:
     # unresolved deploy environment.
     runtime_switches = (
         config.ENV_TALK_SEND,
+        config.ENV_FILES_UPDATE,
         config.ENV_DECK_MANAGE,
         config.ENV_DECK_DELETE,
     )

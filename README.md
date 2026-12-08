@@ -15,7 +15,7 @@ You bring the model, and no content leaves your server.
 
 ## What it does
 
-- 22 tools across nine app families: files, calendar, notes, Deck, contacts, Tables, Talk,
+- 23 tools across nine app families: files, calendar, notes, Deck, contacts, Tables, Talk,
   Mail and cloud wide search
 - OAuth 2.1 to the MCP authorization specification: dynamic client registration, PKCE S256,
   audience bound tokens, refresh rotation with reuse detection and immediate revocation.
@@ -35,8 +35,8 @@ You bring the model, and no content leaves your server.
 - No deleting unless an administrator enables both Deck management and Deck deletion; only
   cards and empty stacks can be soft-deleted, with their exact current title confirmed.
   Stack deletion also checks for cards put aside and refuses a nonempty stack
-- No overwriting outside the separately enabled Deck management mode; `files_upload` still
-  refuses an existing path instead of replacing it
+- Updating an existing text file requires administrator opt-in and its current ETag.
+  `files_upload` refuses existing paths.
 - No moving or renaming outside enabled Deck card moves, no share changes and no permission changes
 - Mail is strictly read only: no sending, no draft, no move, no flag, no delete, and no
   attachment download
@@ -47,10 +47,23 @@ That boundary is enforced in code: a contract test reads the modules and permits
 named, administratively gated Deck deletion path,
 [tests/contract/test_no_destructive_calls.py](tests/contract/test_no_destructive_calls.py).
 
+## Text files
+
+`files_read(path, offset=0, max_bytes=524288, expected_etag="")` returns UTF-8 text
+and the current `etag`. It supports TXT, Markdown, CSV, TSV, JSON, XML, YAML and SQL.
+Use the returned `next_offset` and `etag` as `offset` and `expected_etag` when
+`truncated` is true. Offsets count original bytes, including any leading UTF-8 BOM.
+Small windows may expand to complete the first code point. Line endings are preserved.
+
+Enable **Let assistant apps update existing text files** in the ExApp admin settings
+and restart the connector. For standalone OAuth, HTTP and stdio set
+`NC_MCP_FILES_UPDATE=on` in the connector process environment and restart.
+The switch defaults to off. Follow [the deployment and troubleshooting notes](docs/file-access.md).
+
 ## Tools
 
 **read** means the tool only reads, **create-only** means it can create new objects but never
-modifies or removes existing ones, and **destructive** marks the opt-in Deck management tool.
+modifies or removes existing ones, and **destructive** marks opt-in tools that can change existing objects.
 The table is not maintained by hand: a contract test reads the live registry and fails if a
 name or a level disagrees with it.
 
@@ -59,7 +72,8 @@ name or a level disagrees with it.
 | `files_search` | read | Files and folders by name via WebDAV search; contents are not indexed |
 | `files_list` | read | The direct children of a folder, with size and modification time |
 | `files_read` | read | The content of one file |
-| `files_upload` | create-only | A new file; an existing path is refused, never overwritten |
+| `files_upload` | create-only | Creates a file at a free path |
+| `files_update` | destructive | Replaces or appends text with the current ETag, when enabled |
 | `calendar_list_events` | read | Events in an explicit time range, with an explicit time zone |
 | `calendar_create_event` | create-only | A new event; existing events are never changed |
 | `notes_search` | read | Notes by title and content, via the Nextcloud notes search provider |

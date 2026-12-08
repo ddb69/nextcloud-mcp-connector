@@ -13,6 +13,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing here is released.
 
+## [0.3.0] - 2026-12-08
+
+- Add opt-in, conditional text file replacement and append across connector modes.
+- Expose read windows and version checks, and handle UTF-8 boundaries and incomplete downloads.
+- Resolve file listing and search responses when Nextcloud is installed under a URL prefix.
+
 ## [0.2.10] - 2026-10-19
 
 ### Fixed

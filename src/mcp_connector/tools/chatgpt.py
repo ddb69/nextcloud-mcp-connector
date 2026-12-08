@@ -255,7 +255,7 @@ async def _fetch_file(
     # own (BL-09, ME-03): a complete file that carries the note would claim to be cut, and
     # a cut one could point the model at an offset its author chose.
     text = marks.without_marks(str(answer["content"]))
-    metadata = {"kind": "file", "path": path}
+    metadata = {"kind": "file", "path": path, "etag": str(answer.get("etag", ""))}
     if answer["content_type"]:
         metadata["content_type"] = str(answer["content_type"])
     if answer["truncated"]:

@@ -41,7 +41,9 @@ EXCERPT_TRUNCATION = "[excerpt truncated; call fetch with this id for the full t
 
 #: The same idea one level down, for a file that was read as a slice. The offset is part of
 #: the sentence, because it is what a caller needs to continue.
-TRUNCATION_NOTE = "[truncated here; call files_read with offset {offset} to continue]"
+TRUNCATION_NOTE = (
+    "[truncated here; call files_read with offset {offset} and expected_etag from metadata]"
+)
 
 #: A cut with nothing behind it, for a text that exists only as the one answer that carried
 #: it: a mail. The two markers above are both untrue there. ``TRUNCATION_NOTE`` sends a model
@@ -60,7 +62,7 @@ _HEAD, _TAIL = TRUNCATION_NOTE.split("{offset}")
 #: mount it, because every stranger is allowed to write one.
 _PATTERNS = (
     re.compile(re.escape(EXCERPT_TRUNCATION)),
-    re.compile(re.escape(_HEAD) + r"\d+" + re.escape(_TAIL)),
+    re.compile(re.escape(_HEAD) + r"\d+(?:" + re.escape(_TAIL) + r"| to continue\])"),
     re.compile(re.escape(FINAL_TRUNCATION)),
 )
 

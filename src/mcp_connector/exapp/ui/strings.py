@@ -661,6 +661,11 @@ ADMIN_FIELD_TALK_SEND_DESCRIPTION = (
     "history stay readable. A change takes effect after you disable and enable this app again."
 )
 
+ADMIN_FIELD_FILES_UPDATE_LABEL = "Let assistant apps update existing text files"
+ADMIN_FIELD_FILES_UPDATE_DESCRIPTION = (
+    "Allow replacing or appending text with a matching ETag. "
+    "A change takes effect after you disable and enable this app again."
+)
 ADMIN_FIELD_DECK_MANAGE_LABEL = "Let assistant apps manage Deck"
 ADMIN_FIELD_DECK_MANAGE_DESCRIPTION = (
     "With this on, assistants may update and move cards and create stacks and labels. "

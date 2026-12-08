@@ -47,6 +47,7 @@ ENV_STATIC_BEARER = "NC_MCP_STATIC_BEARER"
 ENV_DISABLE_DNS_REBINDING = "NC_MCP_DISABLE_DNS_REBINDING_PROTECTION"
 ENV_PUBLIC_URL = "NC_MCP_PUBLIC_URL"
 ENV_TALK_SEND = "NC_MCP_TALK_SEND"
+ENV_FILES_UPDATE = "NC_MCP_FILES_UPDATE"
 ENV_DECK_MANAGE = "NC_MCP_DECK_MANAGE"
 ENV_DECK_DELETE = "NC_MCP_DECK_DELETE"
 
@@ -551,6 +552,12 @@ def talk_send_enabled(env: Mapping[str, str] | None = None) -> bool:
     source = os.environ if env is None else env
     value = (source.get(ENV_TALK_SEND) or "").strip().lower()
     return value not in _FALSE_VALUES
+
+
+def files_update_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether an administrator enabled updates to existing files."""
+    source = os.environ if env is None else env
+    return (source.get(ENV_FILES_UPDATE) or "").strip().lower() in _TRUE_VALUES
 
 
 def deck_manage_enabled(env: Mapping[str, str] | None = None) -> bool:

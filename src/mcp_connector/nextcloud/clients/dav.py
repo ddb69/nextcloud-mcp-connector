@@ -1,8 +1,8 @@
-"""WebDAV client: SEARCH, PROPFIND with Depth 0 and 1, GET with a Range, create-only PUT.
+"""WebDAV file search, metadata, ranged reads, and conditional writes.
 
-This module implements no destructive request. There is no DELETE, no MOVE, no COPY and no
-PROPPATCH, and the single write is a PUT that carries ``If-None-Match: *``. That header is
-the whole overwrite protection (TOOL-09, threat T-01-15): sabre/dav evaluates preconditions
+Updates use a strong ``If-Match`` precondition. The create-only PUT carries
+``If-None-Match: *`` to enforce overwrite protection (TOOL-09, threat T-01-15). SabreDAV evaluates
+preconditions
 for every method, and ``*`` means the request only succeeds while nothing exists at the
 target. The check therefore runs on the server, inside the same request, which is why this
 client does no PROPFIND probe before the PUT: a probe would only add a race window.
@@ -169,6 +169,9 @@ async def get_range(
     path: str,
     offset: int = 0,
     limit: int | None = None,
+    *,
+    expected_etag: str = "",
+    expected_size: int | None = None,
 ) -> bytes:
     """GET a file, optionally only the byte window ``[offset, offset+limit)``.
 
@@ -178,7 +181,9 @@ async def get_range(
     about the slice it asked for (WR-05).
     """
     target = safe_path(path)
-    headers: dict[str, str] = {}
+    headers = {"Accept-Encoding": "identity"}
+    if expected_etag:
+        headers["If-Match"] = require_etag(expected_etag)
     if offset > 0 or limit is not None:
         end = "" if limit is None else str(offset + limit - 1)
         headers["Range"] = f"bytes={offset}-{end}"
@@ -188,11 +193,29 @@ async def get_range(
         headers=headers,
         auth=creds.auth(),
     )
+    if response.status_code == 412 and expected_etag:
+        raise version_conflict()
     _check(response, target)
+    if response.status_code not in (200, 206):
+        raise _unexpected_download()
+    if expected_etag and response.headers.get("etag", expected_etag) != expected_etag:
+        raise version_conflict()
+    data = response.content
+    if expected_size is not None:
+        if response.status_code == 206:
+            end = expected_size - 1 if limit is None else offset + limit - 1
+            if (
+                "Range" not in headers
+                or response.headers.get("content-range") != f"bytes {offset}-{end}/{expected_size}"
+                or len(data) != end - offset + 1
+            ):
+                raise _unexpected_download()
+        elif len(data) != expected_size:
+            raise _unexpected_download()
     if "Range" in headers and response.status_code == 200:
         stop = None if limit is None else offset + limit
-        return response.content[offset:stop]
-    return response.content
+        return data[offset:stop]
+    return data
 
 
 def search_scope(creds: Credentials, folder: str = "/") -> str:
@@ -357,7 +380,7 @@ async def find_by_fileid(
     )
     _check(response, f"the file with id {fileid}")
     entries = parse_entries(response.content, creds)
-    return entries[0] if entries else None
+    return next((entry for entry in entries if entry["fileid"] == fileid), None)
 
 
 def _list_body() -> bytes:
@@ -440,9 +463,12 @@ def parse_entries(body: str | bytes, creds: Credentials) -> list[dict[str, Any]]
     later be sent back to Nextcloud.
     """
     home = f"{DAV_FILES_PREFIX}{creds.user}"
+    base_path = unquote(urlsplit(creds.base_url).path).rstrip("/")
     entries: list[dict[str, Any]] = []
     for href, props in xml.parse_multistatus(body):
-        path = _home_path_of(href, home)
+        path = _home_path_of(href, base_path + home)
+        if path is None and base_path:
+            path = _home_path_of(href, home)
         if path is None:
             continue
         entries.append(_entry(path, props))
@@ -526,7 +552,7 @@ def _check_write(response: httpx.Response, path: str) -> None:
     if status == 412:
         raise ConflictError(
             message=f"A file already exists at {path}.",
-            hint="This server never overwrites files. Choose a different name.",
+            hint="files_upload only creates new files. Choose a different name.",
         )
     if status == 403:
         raise ToolError(
@@ -618,4 +644,72 @@ def _check(response: httpx.Response, path: str) -> None:
     raise ToolError(
         message=f"Nextcloud answered with an unexpected status {status} for {path}.",
         hint="Retry once; if it persists, check the Nextcloud log for that request.",
+    )
+
+
+def require_etag(value: str) -> str:
+    """Accept exactly one strong quoted entity tag, never a wildcard or list."""
+    if not re.fullmatch(r'"[\x21\x23-\x2b\x2d-\x7e]*"', value):
+        raise ToolError(
+            message="A strong file ETag is required.",
+            hint="Use the quoted ETag from files_read. Check the proxy if it is missing or weak.",
+        )
+    return value
+
+
+def version_conflict() -> ConflictError:
+    return ConflictError(
+        message="The file version no longer matches.",
+        hint="Read the file again from offset 0 and review its latest content before retrying.",
+    )
+
+
+def _unexpected_download() -> ToolError:
+    return ToolError(
+        message="Nextcloud returned an incomplete or unexpected download.",
+        hint="Read again from offset 0. If it persists, check the proxy and WebDAV response.",
+    )
+
+
+async def put_existing_file(
+    client: httpx.AsyncClient,
+    creds: Credentials,
+    path: str,
+    data: bytes,
+    content_type: str,
+    expected_etag: str,
+) -> dict:
+    """Use a conditional PUT; the write must pass Nextcloud's current permissions."""
+    target = safe_path(path)
+    response = await client.put(
+        files_url(creds, target),
+        content=data,
+        headers={"If-Match": require_etag(expected_etag), "Content-Type": content_type},
+        auth=creds.auth(),
+    )
+    status = response.status_code
+    if status in (200, 204):
+        return {"path": target, "etag": response.headers.get("etag", ""), "updated": True}
+    if status in (404, 412):
+        raise version_conflict()
+    if status == 403:
+        raise ToolError(
+            message="Nextcloud denied permission to update the file.",
+            hint="Check file and share permissions in Nextcloud.",
+            reason=REASON_PERMISSION_DENIED,
+        )
+    if status == 201:
+        raise ToolError(
+            message="Nextcloud unexpectedly reported file creation after a conditional update.",
+            hint="Check the file and have an administrator verify WebDAV precondition handling.",
+        )
+    if status in (409, 413, 423, 507):
+        raise ToolError(
+            message=f"Nextcloud refused the file update (status {status}).",
+            hint="Check whether the file is locked, still exists, or exceeds size or quota limits.",
+        )
+    _check(response, target)
+    raise ToolError(
+        message=f"Unexpected WebDAV update response (status {status}).",
+        hint="Check the file in Nextcloud before retrying.",
     )

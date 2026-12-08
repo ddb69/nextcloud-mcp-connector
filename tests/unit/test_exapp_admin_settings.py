@@ -136,7 +136,7 @@ async def test_the_admin_form_sits_in_the_admin_section() -> None:
 
 @pytest.mark.anyio
 @respx.mock
-async def test_the_seven_fields_are_the_seven_config_keys_in_order() -> None:
+async def test_the_fields_are_the_config_keys_in_order() -> None:
     """The field id IS the configuration key, so form and read path cannot drift apart.
 
     Five since the audit of the v1.0 milestone: ``NC_MCP_OAUTH_CIMD`` existed as a deploy
@@ -161,6 +161,7 @@ async def test_the_seven_fields_are_the_seven_config_keys_in_order() -> None:
         "oauth_allowlist_only",
         "oauth_allowed_clients",
         "talk_send",
+        "files_update",
         "deck_manage",
         "deck_delete",
         "audit_log",
@@ -172,6 +173,7 @@ async def test_the_seven_fields_are_the_seven_config_keys_in_order() -> None:
         "checkbox",
         "checkbox",
         "text",
+        "checkbox",
         "checkbox",
         "checkbox",
         "checkbox",
@@ -433,7 +435,7 @@ async def test_no_field_of_the_form_offers_a_level_of_recording() -> None:
     await admin_settings.register_admin_form(env=ENV)
 
     fields = json.loads(route.calls.last.request.content)["formScheme"]["fields"]
-    assert len(fields) == 9, "every field of the form is walked, not a subset of it"
+    assert len(fields) == 10, "every field of the form is walked, not a subset of it"
     for field in fields:
         assert LEVEL_WORD.search(json.dumps(field).lower()) is None, (
             f"{field['id']} offers a level of recording this app cannot deliver"

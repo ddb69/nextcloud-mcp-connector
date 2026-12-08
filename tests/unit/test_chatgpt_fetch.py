@@ -229,6 +229,7 @@ async def test_a_file_id_is_resolved_to_a_path_and_read(clients: NcClients) -> N
     assert result["metadata"] == {
         "kind": "file",
         "path": FILE_PATH,
+        "etag": '"etag-1"',
         "content_type": "text/markdown",
     }
 
@@ -249,7 +250,9 @@ async def test_a_long_file_is_cut_and_says_so_in_the_text_and_in_the_metadata(
             return_value=httpx.Response(207, text=stat_body(length=len(body)))
         )
         slice_route = mock.route(method="GET", url=f"{FILES_ROOT}{FILE_PATH}").mock(
-            return_value=httpx.Response(206, content=body[:10])
+            return_value=httpx.Response(
+                206, content=body[:10], headers={"Content-Range": f"bytes 0-9/{len(body)}"}
+            )
         )
 
         result = await chatgpt.fetch(clients, "file:4711")
@@ -279,7 +282,9 @@ async def test_a_file_above_the_hard_ceiling_is_fetched_as_a_marked_slice(
             return_value=httpx.Response(207, text=stat_body(length=oversize))
         )
         slice_route = mock.route(method="GET", url=f"{FILES_ROOT}{FILE_PATH}").mock(
-            return_value=httpx.Response(206, content=b"0123456789")
+            return_value=httpx.Response(
+                206, content=b"0123456789", headers={"Content-Range": f"bytes 0-9/{oversize}"}
+            )
         )
 
         result = await chatgpt.fetch(clients, "file:4711")
@@ -308,7 +313,9 @@ async def test_a_caller_may_read_less_than_the_default_ceiling(clients: NcClient
             return_value=httpx.Response(207, text=stat_body(length=len(body)))
         )
         slice_route = mock.route(method="GET", url=f"{FILES_ROOT}{FILE_PATH}").mock(
-            return_value=httpx.Response(206, content=body[:40])
+            return_value=httpx.Response(
+                206, content=body[:40], headers={"Content-Range": f"bytes 0-39/{len(body)}"}
+            )
         )
 
         result = await chatgpt.fetch(clients, "file:4711", max_bytes=40)
@@ -398,7 +405,9 @@ async def test_a_cut_file_carries_the_note_exactly_once_and_at_its_end(
             return_value=httpx.Response(207, text=stat_body(length=len(body)))
         )
         mock.route(method="GET", url=f"{FILES_ROOT}{FILE_PATH}").mock(
-            return_value=httpx.Response(206, content=body[:100])
+            return_value=httpx.Response(
+                206, content=body[:100], headers={"Content-Range": f"bytes 0-99/{len(body)}"}
+            )
         )
 
         result = await chatgpt.fetch(clients, "file:4711")

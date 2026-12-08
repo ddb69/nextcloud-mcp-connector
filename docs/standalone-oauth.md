@@ -61,6 +61,7 @@ Every variable `load_settings` and `main` read. All are required unless marked o
 |---|---|
 | `NC_MCP_AUTH_MODE` | Must be `oauth` to select this mode at all. |
 | `NC_MCP_URL` | The base URL of the Nextcloud instance. |
+| `NC_MCP_FILES_UPDATE` | Set to `on` to allow conditional text file updates. Defaults to off. |
 | `NC_MCP_PUBLIC_URL` | The public HTTPS address of this process. Used as-is to build the OIDC redirect URI (`<public url>/oidc/callback`) and every issued link. |
 | `NC_MCP_OAUTH_STORAGE_DIR` | Directory for the OAuth store. Must already exist, be writable by this process, and not be writable by its group or by others. No fallback and nothing is created for you. |
 | `NC_MCP_OAUTH_DATA_KEY_FILE` | Path to the data key file (see Secrets, below). |

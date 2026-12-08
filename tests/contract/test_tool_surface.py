@@ -42,6 +42,7 @@ EXPECTED_TOOLS = {
     "files_list",
     "files_read",
     "files_upload",
+    "files_update",
     "calendar_list_events",
     "calendar_create_event",
     "notes_search",
@@ -75,7 +76,7 @@ CREATE_TOOLS = {
     "talk_send",
 }
 
-DESTRUCTIVE_TOOLS = {"deck_manage"}
+DESTRUCTIVE_TOOLS = {"deck_manage", "files_update"}
 
 # The documented exception to the schema diet: ChatGPT reads structured content (D-14).
 STRUCTURED_TOOLS = {"search", "fetch"}
@@ -516,12 +517,12 @@ async def test_prepare_context_is_listed_as_a_bundling_read() -> None:
 
 @pytest.mark.anyio
 async def test_the_curated_set_is_complete_and_only_the_chatgpt_profile_has_a_schema() -> None:
-    """The whole surface in one assertion: 21 tools, and the diet holds for 19 of them."""
+    """The curated surface and the two structured ChatGPT tools."""
     async with Client(mcp, raise_exceptions=True) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
     assert set(tools) == EXPECTED_TOOLS
-    assert len(tools) == 22, "the curated set is twenty-two tools, no more and no fewer"
+    assert len(tools) == 23
 
     with_schema = {name for name, tool in tools.items() if tool.output_schema is not None}
     assert with_schema == STRUCTURED_TOOLS, (

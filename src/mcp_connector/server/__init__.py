@@ -50,7 +50,8 @@ mcp = MCPServer(
     "MCP Connector",
     version=__version__,
     instructions=(
-        "Read and create content in the user's own Nextcloud. Optional Deck management is "
+        "Read and create content in the user's own Nextcloud. Text file updates require "
+        "administrator opt-in and a matching ETag. Optional Deck management is "
         "available only when an administrator explicitly enables it; deletion has a separate "
         "switch and exact-title confirmation."
     ),

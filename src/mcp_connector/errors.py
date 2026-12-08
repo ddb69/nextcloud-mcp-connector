@@ -53,7 +53,7 @@ class AppMissingError(ToolError):
 
 
 class ConflictError(ToolError):
-    """The target already exists. This server never overwrites (TOOL-09)."""
+    """The current state of a resource precludes the requested operation."""
 
 
 class IssuerRefused(ToolError):

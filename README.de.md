@@ -40,8 +40,8 @@ Das Modell bringen Sie mit, und kein Inhalt verlässt Ihren Server.
 
 - Nichts löschen: kein Tool setzt ein DELETE auf Dateien, Termine, Notizen, Karten oder
   Kontakte ab
-- Nichts überschreiben: Schreiben legt nur neu an, und `files_upload` lehnt einen vorhandenen
-  Pfad mit klarem Fehler ab, statt ihn zu ersetzen
+- Bestehende Textdateien lassen sich nach administrativer Freigabe mit der aktuellen ETag
+  ändern. `files_upload` akzeptiert ausschließlich freie Zielpfade.
 - Kein Verschieben, kein Umbenennen, keine Änderung von Freigaben oder Berechtigungen
 - Mail ist strikt lesend: kein Senden, kein Entwurf, kein Verschieben, kein Markieren, kein
   Löschen, kein Anhang-Download
@@ -51,6 +51,17 @@ Das Modell bringen Sie mit, und kein Inhalt verlässt Ihren Server.
 Das ist eine Design-Einschränkung und kein Versprechen guten Verhaltens: Ein Contract-Test
 liest die Module und wird beim ersten zerstörenden Aufruf rot,
 [tests/contract/test_no_destructive_calls.py](tests/contract/test_no_destructive_calls.py).
+
+## Textdateien
+
+`files_read` liefert UTF-8-Text und die aktuelle `etag`. Bei `truncated` den
+Wert `next_offset` und die ETag als `offset` und `expected_etag` weitergeben.
+`max_bytes` legt die Abschnittsgröße fest.
+
+`files_update` ist standardmäßig deaktiviert. In der ExApp lässt es sich in den
+Admin-Einstellungen aktivieren. Für Standalone-OAuth, HTTP und stdio gilt
+`NC_MCP_FILES_UPDATE=on` in der Prozessumgebung. Anschließend den Connector neu
+starten. Weitere Hinweise stehen in der [Betriebsdokumentation](docs/file-access.md).
 
 ## Tools
 
@@ -63,7 +74,8 @@ abweicht.
 |------|------------|------------|
 | `files_search` | read | Dateien und Ordner nach Namen über WebDAV search; Inhalte sind nicht indexiert |
 | `files_list` | read | Die direkten Kinder eines Ordners, mit Größe und Änderungszeit |
-| `files_read` | read | Der Inhalt einer Datei |
+| `files_read` | read | UTF-8-Text, ETag und gegebenenfalls Folgeoffset |
+| `files_update` | destructive | Ersetzt oder ergänzt Text mit der aktuellen ETag nach Admin-Freigabe |
 | `files_upload` | create-only | Eine neue Datei; ein vorhandener Pfad wird abgelehnt, nie überschrieben |
 | `calendar_list_events` | read | Termine in einem expliziten Zeitraum, mit expliziter Zeitzone |
 | `calendar_create_event` | create-only | Ein neuer Termin; bestehende Termine werden nie geändert |

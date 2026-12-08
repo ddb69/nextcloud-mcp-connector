@@ -66,7 +66,8 @@
 
 - Connects MCP assistants (Claude, ChatGPT, n8n, your own agent) to Nextcloud; every request runs as the signed-in user (OAuth sign-in; a per-account switch pauses access, one click can disconnect an assistant)
 - Tools: files, calendar, notes, Deck, contacts, Tables, Talk, mail (read only) and one search across all of it
-- Nothing destructive: no delete, no move, no share; nothing in the background, no telemetry
+- Text file updates require administrator opt-in and a matching ETag. File deletion, moves and sharing changes are unavailable.
+- No background tasks or telemetry
 
 Together with [Findling](https://apps.nextcloud.com/apps/findling), this connector forms the retrieval layer for your own RAG: search hits include document contents, scans included, with exactly the rights of the asking user.
 
@@ -83,7 +84,8 @@ Requirements:
 
 - Verbindet MCP-Assistenten (Claude, ChatGPT, n8n, eigene Agenten) mit Nextcloud; jede Anfrage läuft als der angemeldete Nutzer (OAuth-Anmeldung; ein Schalter je Konto pausiert den Zugriff, ein Klick kann einen Assistenten trennen)
 - Werkzeuge: Dateien, Kalender, Notizen, Deck, Kontakte, Tables, Talk, Mail (nur lesen) und eine Suche über alles
-- Nichts Destruktives: kein Löschen, kein Verschieben, kein Teilen; nichts im Hintergrund, keine Telemetrie
+- Textdateien lassen sich nach administrativer Freigabe mit passender ETag aktualisieren. Löschen, Verschieben und Freigabeänderungen sind für Dateien ausgeschlossen.
+- Keine Hintergrundaufgaben oder Telemetrie
 
 Zusammen mit [Findling](https://apps.nextcloud.com/apps/findling) ergibt dieser Connector die Retrieval-Schicht für Ihr eigenes RAG: Suchtreffer enthalten Dokumentinhalte, auch aus Scans, mit genau den Rechten des fragenden Nutzers.
 
@@ -100,7 +102,8 @@ Anforderungen:
 
 - Connecte les assistants MCP (Claude, ChatGPT, n8n, vos propres agents) à Nextcloud ; chaque requête s'exécute comme l'utilisateur connecté (connexion OAuth ; un interrupteur par compte suspend l'accès, un clic peut déconnecter un assistant)
 - Outils : fichiers, calendrier, notes, Deck, contacts, Tables, Talk, mail (lecture seule) et une recherche sur tout
-- Rien de destructif : pas de suppression, pas de déplacement, pas de partage ; rien en arrière-plan, pas de télémétrie
+- La modification des fichiers texte exige une activation administrative et un ETag correspondant. La suppression, le déplacement et les changements de partage des fichiers sont exclus.
+- Aucune tâche en arrière-plan ni télémétrie
 
 Avec [Findling](https://apps.nextcloud.com/apps/findling), ce connecteur forme la couche de récupération de votre propre RAG : les résultats de recherche incluent le contenu des documents, numérisations comprises, avec exactement les droits de l'utilisateur qui demande.
 
@@ -113,7 +116,7 @@ Prérequis :
 - Nextcloud 32 à 35 avec l'application AppAPI ; fonctionne comme External App
 - Ou sans AppAPI, depuis la 0.2.0 : exploité à côté de votre Nextcloud, le consentement étant confirmé par votre connexion OIDC ; guide : docs/standalone-oauth.md dans le code source
 - n8n parle MCP nativement depuis la 1.119.0 ; guide : docs/n8n-setup.md dans le code source]]></description>
-	<version>0.2.10</version>
+	<version>0.3.0</version>
 	<licence>agpl</licence>
 	<author mail="admin@infranode.dev">street1983nk</author>
 	<namespace>McpConnector</namespace>
@@ -193,7 +196,7 @@ Prérequis :
 			-->
 			<registry>ghcr.io</registry>
 			<image>street1983nk/mcp_connector</image>
-			<image-tag>0.2.10</image-tag>
+			<image-tag>0.3.0</image-tag>
 		</docker-install>
 		<!--
 		  - Exactly thirteen routes, and they are the whole external attack surface of this app.

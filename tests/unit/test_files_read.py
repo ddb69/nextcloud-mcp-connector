@@ -75,6 +75,7 @@ async def test_read_returns_content_and_stable_fields(clients: NcClients) -> Non
         "content": CONTENT,
         "size": len(body),
         "content_type": "text/markdown",
+        "etag": '"etag-1"',
         "truncated": False,
     }
     assert "next_offset" not in result
@@ -109,7 +110,11 @@ async def test_oversize_file_returns_the_first_slice_instead_of_failing(
             return_value=httpx.Response(207, text=_propfind_body(length=total))
         )
         get = mock.route(method="GET", url=NOTES_URL).mock(
-            return_value=httpx.Response(206, content=b"x" * first_slice)
+            return_value=httpx.Response(
+                206,
+                content=b"x" * first_slice,
+                headers={"Content-Range": f"bytes 0-{first_slice - 1}/{total}"},
+            )
         )
         result = await files_tools.read(clients, path="/Docs/notes.md")
 
@@ -172,10 +177,18 @@ async def test_offset_read_sends_a_range_header_and_returns_next_offset(
             return_value=httpx.Response(207, text=_propfind_body(length=total))
         )
         get = mock.route(method="GET", url=NOTES_URL).mock(
-            return_value=httpx.Response(206, content=b"x" * slice_size)
+            return_value=httpx.Response(
+                206,
+                content=b"x" * slice_size,
+                headers={"Content-Range": f"bytes 100-{100 + slice_size - 1}/{total}"},
+            )
         )
         result = await files_tools.read(
-            clients, path="/Docs/notes.md", offset=100, max_bytes=slice_size
+            clients,
+            path="/Docs/notes.md",
+            offset=100,
+            max_bytes=slice_size,
+            expected_etag='"etag-1"',
         )
 
     sent = get.calls[0].request.headers["range"]
@@ -199,7 +212,9 @@ async def test_a_200_answer_to_a_range_request_is_cut_to_the_requested_window(
         get = mock.route(method="GET", url=NOTES_URL).mock(
             return_value=httpx.Response(200, content=body)
         )
-        result = await files_tools.read(clients, path="/Docs/notes.md", offset=20, max_bytes=30)
+        result = await files_tools.read(
+            clients, path="/Docs/notes.md", offset=20, max_bytes=30, expected_etag='"etag-1"'
+        )
 
     assert get.calls[0].request.headers["range"] == "bytes=20-49"
     assert result["content"] == body[20:50].decode()
@@ -240,7 +255,9 @@ async def test_offset_beyond_the_end_is_rejected(clients: NcClients) -> None:
             return_value=httpx.Response(207, text=_propfind_body(length=10))
         )
         with pytest.raises(ToolError) as excinfo:
-            await files_tools.read(clients, path="/Docs/notes.md", offset=99)
+            await files_tools.read(
+                clients, path="/Docs/notes.md", offset=99, expected_etag='"etag-1"'
+            )
 
     assert "10" in excinfo.value.message
 
@@ -250,9 +267,7 @@ async def test_max_bytes_above_the_hard_ceiling_is_rejected(clients: NcClients) 
     with respx.mock, pytest.raises(ToolError) as excinfo:
         await files_tools.read(clients, path="/Docs/notes.md", max_bytes=5_000_000)
     assert str(files_tools.HARD_MAX_BYTES) in excinfo.value.message
-    assert "max_bytes" not in excinfo.value.hint, (
-        "the registered tool has no max_bytes parameter; the hint must not name it (WR-03)"
-    )
+    assert "expected_etag" in excinfo.value.hint
 
 
 @pytest.mark.anyio
@@ -402,3 +417,20 @@ async def test_reading_a_folder_is_rejected(clients: NcClients) -> None:
 
     assert "folder" in excinfo.value.message.lower()
     assert not get.called
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("body", "size", "message"),
+    [(b"", 2, "incomplete"), (b"x\xc3", 2, "not valid UTF-8")],
+)
+async def test_bad_downloads_are_errors(
+    clients: NcClients, body: bytes, size: int, message: str
+) -> None:
+    with respx.mock:
+        respx.request("PROPFIND", NOTES_URL).mock(
+            return_value=httpx.Response(207, text=_propfind_body(length=size))
+        )
+        respx.get(NOTES_URL).mock(return_value=httpx.Response(200, content=body))
+        with pytest.raises(ToolError, match=message):
+            await files_tools.read(clients, "/Docs/notes.md")

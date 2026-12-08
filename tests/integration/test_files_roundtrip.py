@@ -14,13 +14,14 @@ Without ``NC_MCP_URL`` the conftest guard skips everything here, so the default 
 green on a machine without Docker.
 """
 
+import asyncio
 import time
 import uuid
 
 import httpx
 import pytest
 
-from mcp_connector.config import normalize_base_url
+from mcp_connector.config import ENV_FILES_UPDATE, normalize_base_url
 from mcp_connector.errors import ConflictError, ToolError
 from mcp_connector.nextcloud import NcClients
 from mcp_connector.nextcloud.clients import dav
@@ -95,7 +96,7 @@ async def test_second_upload_to_the_same_path_is_refused_with_412(clients: NcCli
         await files_tools.upload(clients, path=path, content="overwrite attempt\n")
     text = f"{excinfo.value.message} {excinfo.value.hint}"
     assert f"A file already exists at {path}." in text
-    assert "This server never overwrites files." in text
+    assert "files_upload only creates new files." in text
 
     unchanged = await files_tools.read(clients, path=path)
     assert unchanged["content"] == "original\n", "the first content must still be there"
@@ -107,3 +108,39 @@ async def test_read_of_a_missing_file_reports_not_found(clients: NcClients) -> N
 
     assert "not found" in excinfo.value.message.lower()
     assert excinfo.value.hint
+
+
+async def test_conditional_csv_updates_on_nextcloud(
+    clients: NcClients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _unique_path().removesuffix(".md") + ".csv"
+    await files_tools.upload(clients, path, "\ufeffclub,city\r\nRuderverein,Köln\r\n", "text/csv")
+    original = await files_tools.read(clients, path)
+    assert original["content"] == "club,city\r\nRuderverein,Köln\r\n"
+
+    monkeypatch.setenv(ENV_FILES_UPDATE, "on")
+    additions = ("FC,Fürth\r\n", "TC,München\r\n")
+    results = await asyncio.gather(
+        *(
+            files_tools.update(clients, path, line, original["etag"], "append")
+            for line in additions
+        ),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, dict) for result in results) == 1, results
+    assert sum(isinstance(result, ToolError) for result in results) == 1, results
+    final = await files_tools.read(clients, path)
+    assert final["content"] in {original["content"] + line for line in additions}
+    with pytest.raises(ConflictError):
+        await files_tools.update(clients, path, "stale", original["etag"])
+    assert await files_tools.read(clients, path) == final
+
+    with pytest.raises(ConflictError):
+        await dav.put_existing_file(
+            clients.client,
+            clients.creds,
+            _unique_path(),
+            b"missing",
+            "text/plain",
+            original["etag"],
+        )

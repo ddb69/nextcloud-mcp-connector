@@ -11,7 +11,7 @@ from pydantic import Field
 
 from .. import deps
 from ..tools import files as files_tools
-from . import CREATE_ONLY, READ_ONLY, compact, graceful, mcp
+from . import CREATE_ONLY, DESTRUCTIVE, READ_ONLY, compact, graceful, mcp
 
 
 @mcp.tool(annotations=READ_ONLY, structured_output=False)
@@ -56,11 +56,17 @@ async def files_list(
 async def files_read(
     path: Annotated[str, Field(description="Path inside the user's files, e.g. /Docs/notes.md")],
     offset: Annotated[int, Field(ge=0, description="Byte offset for a continued read")] = 0,
+    max_bytes: int = files_tools.DEFAULT_MAX_BYTES,
+    expected_etag: str = "",
     ctx: Context | None = None,
 ) -> str:
-    """Read a text file from Nextcloud; large files come back truncated with a next offset."""
+    """Read UTF-8 text. Continue with next_offset and the returned etag as expected_etag."""
     clients = deps.resolve_clients(ctx)
-    return compact(await files_tools.read(clients, path=path, offset=offset))
+    return compact(
+        await files_tools.read(
+            clients, path=path, offset=offset, max_bytes=max_bytes, expected_etag=expected_etag
+        )
+    )
 
 
 @mcp.tool(annotations=CREATE_ONLY, structured_output=False)
@@ -73,3 +79,17 @@ async def files_upload(
     """Create a new text file. Fails if the target already exists; never overwrites."""
     clients = deps.resolve_clients(ctx)
     return compact(await files_tools.upload(clients, path=path, content=content))
+
+
+@mcp.tool(annotations=DESTRUCTIVE, structured_output=False)
+@graceful
+async def files_update(
+    path: str,
+    content: str,
+    expected_etag: str,
+    mode: str = "replace",
+    ctx: Context | None = None,
+) -> str:
+    """Update an existing text file with its current ETag. Modes: replace, append. Admin opt-in."""
+    clients = deps.resolve_clients(ctx)
+    return compact(await files_tools.update(clients, path, content, expected_etag, mode))

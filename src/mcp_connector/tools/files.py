@@ -9,14 +9,15 @@ The two list tools add a fourth: every answer that had to stop early says so wit
 ``truncated`` and hands out a cursor handle, so a folder with ten thousand entries costs
 one page, not one context window (threat T-01-34).
 
-``upload`` is the only write in this package, and it can only create. Everything that
-could turn it into a replace is refused before the request or by Nextcloud itself.
+``upload`` creates files. The separately enabled ``update`` requires a matching ETag.
 """
 
+import codecs
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
-from .. import ids, paging
+from .. import config, ids, paging
 from ..errors import ToolError
 from ..nextcloud import NcClients
 from ..nextcloud.clients import dav
@@ -59,15 +60,15 @@ _TEXT_TYPES = frozenset(
         "application/x-yaml",
         "application/javascript",
         "application/sql",
+        "application/x-sql",
+        "application/csv",
     }
 )
 _TEXT_SUFFIXES = ("+json", "+xml", "+yaml")
 
-# Names only parameters the registered tool actually has (WR-03): ``files_read`` takes
-# ``path`` and ``offset``; ``max_bytes`` exists for Python callers only.
 _SLICE_HINT = (
     "Large files are served in slices. Read from offset 0 and continue at the "
-    "next_offset from each answer until truncated is no longer set."
+    "next_offset and pass etag as expected_etag until truncated is no longer set."
 )
 
 DEFAULT_CONTENT_TYPE = "text/markdown"
@@ -205,6 +206,7 @@ async def read(
     path: str,
     offset: int = 0,
     max_bytes: int = DEFAULT_MAX_BYTES,
+    expected_etag: str = "",
 ) -> dict:
     """Read a text file and return stable fields: path, content, size, content_type.
 
@@ -232,12 +234,17 @@ async def read(
         )
 
     content_type = info["content_type"] or "application/octet-stream"
-    if not _is_text(content_type):
+    if not _is_text_file(content_type, target):
         raise ToolError(
             message=f"{target} is {content_type} and not text.",
             hint="This tool returns text only. Share a link to the file instead.",
         )
 
+    if offset and not expected_etag:
+        raise ToolError(message="A continued read needs expected_etag.", hint=_SLICE_HINT)
+    etag = dav.require_etag(info["etag"])
+    if expected_etag and expected_etag != etag:
+        raise dav.version_conflict()
     size = info["size"]
     if offset > 0 and offset >= size:
         raise ToolError(
@@ -245,28 +252,41 @@ async def read(
             hint="Read from a smaller offset, or stop: the file has no more content.",
         )
 
-    # A file above HARD_MAX_BYTES is not refused: the answer is the first slice, marked
-    # with ``truncated`` and ``next_offset``. Refusing at offset 0 would send the model
-    # into a dead end, because the registered tool has no way to shrink the window
-    # other than the offset it was just denied (WR-03).
     remaining = size - offset
-    if offset > 0 or remaining > max_bytes:
+    limit = min(max_bytes, remaining)
+    ranged = offset > 0 or remaining > max_bytes
+    data = await dav.get_range(
+        clients.client,
+        clients.creds,
+        target,
+        offset=offset,
+        limit=limit if ranged else None,
+        expected_etag=etag,
+        expected_size=size,
+    )
+    content, used = _decode(data, target, final=len(data) == remaining)
+    if not used and remaining:
+        # A tiny window can end inside its first code point.
         data = await dav.get_range(
             clients.client,
             clients.creds,
             target,
             offset=offset,
-            limit=min(max_bytes, remaining),
+            limit=min(4, remaining),
+            expected_etag=etag,
+            expected_size=size,
         )
-    else:
-        data = await dav.get_range(clients.client, clients.creds, target)
-
-    content, used = _decode(data, target)
+        content, _ = _decode(data, target, final=len(data) == remaining)
+        content = content[0]
+        used = len(content.encode("utf-8"))
+    if offset == 0:
+        content = content.removeprefix("\ufeff")
     result: dict = {
         "path": target,
         "content": content,
         "size": size,
         "content_type": content_type,
+        "etag": etag,
         "truncated": offset + used < size,
     }
     if result["truncated"]:
@@ -325,18 +345,75 @@ def _is_text(content_type: str) -> bool:
     )
 
 
-def _decode(data: bytes, path: str) -> tuple[str, int]:
-    """Decode UTF-8, tolerating a multi byte character cut by the range boundary."""
+def _decode(data: bytes, path: str, *, final: bool) -> tuple[str, int]:
+    """Decode a slice strictly; buffer only a partial character at a non-final boundary."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        return data.decode("utf-8"), len(data)
-    except UnicodeDecodeError as exc:
-        tail_cut = exc.start > 0 and exc.start >= len(data) - 3
-        if tail_cut:
-            try:
-                return data[: exc.start].decode("utf-8"), exc.start
-            except UnicodeDecodeError:
-                pass
+        content = decoder.decode(data, final=final)
+    except UnicodeDecodeError:
         raise ToolError(
             message=f"{path} is not valid UTF-8 text.",
-            hint="Nextcloud reports this file as text, but its bytes are not UTF-8.",
+            hint="Save the file as UTF-8, then read it again from offset 0.",
         ) from None
+    return content, len(data) - len(decoder.getstate()[0])
+
+
+def _is_text_file(content_type: str, path: str) -> bool:
+    base = content_type.split(";", 1)[0].strip().lower()
+    suffix = PurePosixPath(path).suffix.lower()
+    return _is_text(content_type) or (
+        base == "application/octet-stream"
+        and suffix
+        in {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".sql"}
+    )
+
+
+async def update(
+    clients: NcClients,
+    path: str,
+    content: str,
+    expected_etag: str,
+    mode: str = "replace",
+) -> dict:
+    """Replace or append UTF-8 bytes under a server-enforced version condition."""
+    if not config.files_update_enabled():
+        raise ToolError(
+            message="Updating existing files is disabled by the administrator.",
+            hint=f"Ask the administrator to enable {config.ENV_FILES_UPDATE}.",
+        )
+    if not path.startswith("/") or path.rstrip().endswith("/") or mode not in {"replace", "append"}:
+        raise ToolError(
+            message="An absolute file path and mode replace or append are required.",
+            hint="Use the path from files_list and specify replace or append.",
+        )
+    target = dav.safe_path(path)
+    etag = dav.require_etag(expected_etag)
+    try:
+        data = content.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError(message="The new content is not UTF-8.", hint="Send plain text.") from None
+
+    info = await dav.stat(clients.client, clients.creds, target)
+    content_type = info["content_type"] or "application/octet-stream"
+    if info["is_collection"] or not _is_text_file(content_type, target):
+        raise ToolError(
+            message="The target must be an existing text file.",
+            hint="Choose a text file returned by files_list.",
+        )
+    if info["etag"] != etag:
+        raise dav.version_conflict()
+    if mode == "append":
+        if info["size"] + len(data) > HARD_MAX_BYTES:
+            raise ToolError(
+                message="The combined file is too large for append.",
+                hint="Append in the Nextcloud editor or use a file of at most 2 MiB.",
+            )
+        existing = await dav.get_range(
+            clients.client, clients.creds, target, expected_etag=etag, expected_size=info["size"]
+        )
+        _decode(existing, target, final=True)
+        data = existing + data
+    base_type = content_type.split(";", 1)[0].strip()
+    if not _CONTENT_TYPE_RE.fullmatch(base_type):
+        base_type = "application/octet-stream"
+    return await dav.put_existing_file(clients.client, clients.creds, target, data, base_type, etag)

@@ -41,8 +41,8 @@ Le modèle, c'est vous qui l'apportez, et aucun contenu ne quitte votre serveur.
 
 - Rien supprimer : aucun outil n'émet de DELETE sur des fichiers, événements, notes, cartes
   ou contacts
-- Rien écraser : les écritures sont en création seule, et `files_upload` refuse un chemin
-  existant par une erreur claire au lieu de le remplacer
+- La modification des fichiers texte existants exige une activation administrative et l'ETag
+  courant. `files_upload` exige un chemin libre.
 - Aucun déplacement, aucun renommage, aucune modification de partage ni de permission
 - Mail est strictement en lecture seule : aucun envoi, aucun brouillon, aucun déplacement,
   aucun marquage, aucune suppression, aucun téléchargement de pièce jointe
@@ -55,6 +55,17 @@ C'est une contrainte de conception et non une promesse de bon comportement : un 
 contrat lit les modules et échoue au premier appel destructeur,
 [tests/contract/test_no_destructive_calls.py](tests/contract/test_no_destructive_calls.py).
 
+## Fichiers texte
+
+`files_read` renvoie le texte UTF-8 et l'`etag` courant. Lorsque `truncated` est
+vrai, passez `next_offset` et l'ETag comme `offset` et `expected_etag`.
+`max_bytes` définit la taille du segment.
+
+`files_update` est désactivé par défaut. Activez-le dans les paramètres
+d'administration ExApp ou définissez `NC_MCP_FILES_UPDATE=on` pour OAuth autonome,
+HTTP et stdio. Redémarrez ensuite le connecteur.
+Voir la [documentation de déploiement](docs/file-access.md).
+
 ## Outils
 
 **read** signifie que l'outil ne fait que lire, **create-only** signifie qu'il peut créer de
@@ -66,7 +77,8 @@ qu'un nom ou un niveau diverge.
 |------|------------|---------------|
 | `files_search` | read | Fichiers et dossiers par nom via WebDAV search ; le contenu n'est pas indexé |
 | `files_list` | read | Les enfants directs d'un dossier, avec taille et date de modification |
-| `files_read` | read | Le contenu d'un fichier |
+| `files_read` | read | Texte UTF-8, ETag et position du segment suivant |
+| `files_update` | destructive | Remplacement ou ajout avec l'ETag courant après activation |
 | `files_upload` | create-only | Un nouveau fichier ; un chemin existant est refusé, jamais écrasé |
 | `calendar_list_events` | read | Les événements d'une plage de temps explicite, avec un fuseau horaire explicite |
 | `calendar_create_event` | create-only | Un nouvel événement ; les événements existants ne sont jamais modifiés |
