@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing here is released.
 
+## [0.3.1] - 2026-12-08
+
+### Fixed
+
+- Resolve DAV searches and file IDs using the canonical Nextcloud account ID when the OAuth login differs.
+- Return file reads as structured MCP data alongside the existing JSON text block.
+
+
 ## [0.3.0] - 2026-12-08
 
 - Add opt-in, conditional text file replacement and append across connector modes.
