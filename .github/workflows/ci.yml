@@ -9,6 +9,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -21,6 +24,13 @@ jobs:
         run: uv sync --frozen
       # ruff runs over the whole repository, not over src: a lint gate that only sees the
       # package lets scripts, tests and the whitelist rot.
+      - name: Syntax and Compose configuration
+        run: |
+          uv run python -m compileall -q src scripts deploy tests
+          bash -n deploy/gate.sh
+          docker compose -f compose.test.yml config -q
+          HP_SHARED_KEY=$(openssl rand -hex 32) docker compose -f compose.exapp.yml config -q
+          CONNECTOR_IMAGE=example:test docker compose -p probe -f deploy/image.yml config -q
       - name: Lint
         run: uv run ruff check .
       - name: Format check
@@ -33,7 +43,7 @@ jobs:
       - name: Dead code check
         run: uv run vulture src scripts vulture_whitelist.py
       - name: Unit and contract tests
-        run: uv run pytest tests/unit tests/contract
+        run: uv run python -m pytest tests/unit tests/contract
       # Armed at the measured size plus 15 percent, plus a per tool ceiling (see the
       # comment in the script), so a nineteenth tool or a single description that grows
       # into a paragraph fails here.
@@ -43,7 +53,7 @@ jobs:
         # Client matrix and restart proof run without Nextcloud: tools/list never
         # reaches the cloud. Keeping them here means SRV-01 and SRV-05 are checked on
         # every push, not only in the slower integration job.
-        run: uv run pytest -m matrix
+        run: uv run python -m pytest -m matrix
 
   image:
     runs-on: ubuntu-latest
@@ -171,7 +181,7 @@ jobs:
       - name: Integration tests against Nextcloud
         run: |
           set -a && . ./.env.test && set +a
-          uv run pytest -m integration
+          uv run python -m pytest -m integration
       - name: Client matrix against the running HTTP server (SRV-01, SRV-05)
         run: |
           set -a && . ./.env.test && set +a
@@ -187,3 +197,103 @@ jobs:
       - name: Nextcloud logs on failure
         if: failure()
         run: docker compose -f compose.test.yml logs --tail=200
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
+    needs: [unit, image, exapp, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Publish commit image
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --push \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --metadata-file "$RUNNER_TEMP/build.json" \
+            -t "ghcr.io/ddb69/mcp_connector:sha-$GITHUB_SHA" .
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA $digest" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: connector-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.ssh.outputs.result }}
+    steps:
+      - name: Activate verified digest
+        id: ssh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$SSH_USER" == nc-mcp-deploy ]]
+          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT <= 65535 )) || exit 1
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          umask 077
+          key="$RUNNER_TEMP/connector_key"
+          hosts="$RUNNER_TEMP/connector_hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
+          rc=0
+          status=$(printf '%s\n' "$DIGEST" | ssh -F /dev/null -T -p "$SSH_PORT" -i "$key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o UserKnownHostsFile="$hosts" \
+            "$SSH_USER@$SSH_HOST" activate) || rc=$?
+          case "$status" in
+            deployed|rolled_back|rollback_failed) ;;
+            *) status=unknown ;;
+          esac
+          echo "result=$status" >> "$GITHUB_OUTPUT"
+          echo "Activation: $status" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$rc" == 0 && "$status" == deployed ]]
+
+  notify:
+    needs: [publish, deploy]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+      - name: Send deployment result
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          MAIL_FROM: ${{ vars.MAIL_FROM }}
+          MAIL_TO: ${{ vars.MAIL_TO }}
+          RESULT: ${{ needs.deploy.result }}
+          ACTIVATION: ${{ needs.deploy.outputs.result }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: python3 -I deploy/notify.py

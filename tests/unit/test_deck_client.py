@@ -273,6 +273,7 @@ async def test_move_card_uses_the_web_reorder_endpoint_and_reads_the_target(
 
     with respx.mock(assert_all_called=True) as mock:
         mock.get(f"{CARDS_URL}/101").mock(return_value=httpx.Response(200, json=current))
+        mock.get(f"{DECK_BASE}/boards/2/stacks").respond(200, json=[{"id": 11}, {"id": 12}])
         route = mock.put(f"{DECK_APP_BASE}/cards/101/reorder").mock(
             return_value=httpx.Response(200, json=True)
         )

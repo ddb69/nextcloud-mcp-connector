@@ -53,7 +53,7 @@ markers = [
 # `topology.py`, and the importlib mode above does not put a test's own directory on
 # the import path. This entry does, and only for that directory: the files there import
 # `topology` and nothing else of each other.
-pythonpath = ["tests/integration"]
+pythonpath = ["tests/integration", "."]
 
 [tool.ruff]
 line-length = 100

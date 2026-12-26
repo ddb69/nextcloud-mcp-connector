@@ -209,3 +209,9 @@ App id, package names and repository name are frozen, see
 
 AGPL-3.0-or-later, see [LICENSE](LICENSE). Donations: [PayPal](https://www.paypal.com/paypalme/KhaledCherifDev)
 and [Stripe](https://buy.stripe.com/3cI14n2ke6AbdTPfG22VG00).
+
+## Connector fork
+
+See [tool reference and local checks](docs/connector-tools.md),
+[Deck operations](docs/deck-management.md) and
+[activation, server audit and recovery](docs/connector-operations.md).

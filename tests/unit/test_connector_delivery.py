@@ -1,0 +1,88 @@
+"""Exercise the server transaction and live probe contract without any live access."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
+
+from deploy import activate, notify, probe
+
+
+@pytest.mark.parametrize(
+    ("effects", "expected"),
+    [
+        ([None], "deployed"),
+        ([RuntimeError(), None], "rolled_back"),
+        ([TimeoutError(), RuntimeError()], "rollback_failed"),
+    ],
+)
+def test_transaction(monkeypatch, effects, expected):
+    switch = Mock(side_effect=effects)
+    save = Mock()
+    monkeypatch.setattr(activate, "switch", switch)
+    monkeypatch.setattr(activate, "save", save)
+    assert activate.promote("old", "new") == expected
+    if expected == "deployed":
+        save.assert_called_once_with("new", "old")
+        switch.assert_called_once_with("new")
+    else:
+        save.assert_not_called()
+        assert switch.call_args_list == [call("new"), call("old")]
+
+
+@pytest.mark.parametrize("value", ["latest", "sha256:123", "sha256:" + "0" * 64 + " --privileged"])
+def test_digest_only(value):
+    with pytest.raises(ValueError, match="digest"):
+        activate.candidate(value)
+
+
+def test_drift(monkeypatch):
+    monkeypatch.setenv("CONNECTOR_IMAGE", "unused")
+    monkeypatch.setattr(
+        activate, "compose", lambda *_: '{"services":{"connector":{"image":"img"}}}'
+    )
+    with pytest.raises(ValueError, match="drift"):
+        activate.select({"image": "img", "checksum": "other"})
+
+
+@pytest.mark.anyio
+async def test_probe():
+    client = AsyncMock()
+    client.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SimpleNamespace(name=name)
+            for name in ["files_list", "deck_browse", "deck_manage", "deck_create_card"]
+        ]
+    )
+    client.call_tool.side_effect = [
+        SimpleNamespace(is_error=False, content=[SimpleNamespace(text=body)])
+        for body in ['{"items":[],"count":0}', '{"results":[],"count":0}']
+    ]
+    await probe.verify(client)
+    assert client.call_tool.await_args_list == [
+        call("files_list", {"path": "/", "limit": 1}),
+        call("deck_browse", {"level": "boards", "limit": 1}),
+    ]
+    client.call_tool.side_effect = [SimpleNamespace(is_error=True)]
+    with pytest.raises(ValueError, match="tool error"):
+        await probe.verify(client)
+
+
+def test_report():
+    env = dict.fromkeys(
+        [
+            "MAIL_FROM",
+            "MAIL_TO",
+            "GITHUB_SHA",
+            "GITHUB_SERVER_URL",
+            "GITHUB_REPOSITORY",
+            "GITHUB_RUN_ID",
+            "GITHUB_RUN_ATTEMPT",
+            "DIGEST",
+        ],
+        "test@example.org",
+    )
+    env.update(RESULT="failure", ACTIVATION="rollback_failed", MAIL_PASSWORD="hidden")
+    msg = notify.report(env)
+    assert "Rollback fehlgeschlagen" in msg.get_content()
+    assert "hidden" not in msg.as_string()
