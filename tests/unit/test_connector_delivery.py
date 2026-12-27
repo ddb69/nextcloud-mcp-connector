@@ -206,3 +206,34 @@ def test_wal_capture_must_be_self_contained(tmp_path):
         archive.add(dbfile, arcname="data-wal")
     with pytest.raises(ValueError, match="unexpected"):
         activate.verify_volume(bundle)
+
+
+@pytest.mark.parametrize("command", ["verify", "activate", "shell"])
+def test_remote_command_dispatch(tmp_path, command):
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("Server uses fcntl")
+    (tmp_path / "state.json").write_text("{}")
+    script = """
+import os, sys
+from pathlib import Path
+from deploy import activate
+activate.DATA = Path(sys.argv.pop())
+os.getuid = lambda: 1004
+activate.deploy = lambda state, mode: mode
+print(activate.main())
+"""
+    result = subprocess.run(  # noqa: S603 - fixed in-process test fixture
+        [sys.executable, "-c", script, command, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ.copy(),
+    )
+    if command == "shell":
+        assert result.returncode != 0
+    else:
+        assert result.stdout.strip() == command

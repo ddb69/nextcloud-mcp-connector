@@ -119,11 +119,13 @@ def receive(stream, mode):
         check(checksum(archive) == digest)
         with tarfile.open(archive, "r:") as bundle:
             manifest = bundle.extractfile("manifest.json")
-            check(manifest is not None)
+            if manifest is None:
+                raise ValueError("Missing manifest")
             (entry,) = json.load(manifest)
             check(not entry.get("RepoTags"))
             config = bundle.extractfile(entry["Config"])
-            check(config is not None)
+            if config is None:
+                raise ValueError("Missing config")
             check("sha256:" + hashlib.sha256(config.read()).hexdigest() == image)
         docker("image", "load", "-i", str(archive), timeout=180)
     loaded = json.loads(docker("image", "inspect", image))[0]
@@ -449,7 +451,6 @@ def main():
         state = json.loads((DATA / "state.json").read_text())
         if sys.argv[1:] in (["recover"], ["previous"]):
             return recover(state, sys.argv[1])
-        check(not sys.argv[1:])
         check(sys.argv[1:] in (["activate"], ["verify"]))
         return deploy(state, sys.argv[1])
 
@@ -457,7 +458,14 @@ def main():
 if __name__ == "__main__":
     try:
         result = main()
-    except Exception:
-        sys.exit("preflight_or_recovery_failed")
+    except Exception as error:
+        import traceback
+
+        lines = [
+            frame.lineno
+            for frame in traceback.extract_tb(error.__traceback__)
+            if frame.filename == __file__
+        ]
+        sys.exit(f"preflight_or_recovery_failed at {lines}")
     print(result)
     sys.exit(0 if result in ("baseline", "deployed", "restored", "verified") else 1)
