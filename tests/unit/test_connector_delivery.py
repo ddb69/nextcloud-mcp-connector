@@ -237,3 +237,50 @@ print(activate.main())
         assert result.returncode != 0
     else:
         assert result.stdout.strip() == command
+
+
+@pytest.mark.parametrize("layout", ["classic", "containerd", "tampered"])
+def test_image_identity_before_import(tmp_path, monkeypatch, layout):
+    import hashlib
+    import io
+    import json
+    import tarfile
+
+    commit = "a" * 40
+    blob = b"manifest"
+    image = "sha256:" + hashlib.sha256(b"config" if layout == "classic" else blob).hexdigest()
+    files = {
+        "manifest.json": b'[{"Config":"config.json"}]',
+        "config.json": b"config",
+        "index.json": json.dumps({"manifests": [{"digest": image}]}).encode(),
+        "blobs/sha256/" + image[7:]: b"wrong" if layout == "tampered" else blob,
+    }
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for name, body in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(body)
+            archive.addfile(item, io.BytesIO(body))
+    digest = hashlib.sha256(buf.getvalue()).hexdigest()
+    stream = io.BytesIO(f"{commit} {image} {digest} token\n".encode() + buf.getvalue())
+    labels = {
+        "org.opencontainers.image.revision": commit,
+        "org.opencontainers.image.source": "https://github.com/" + activate.REPO,
+    }
+    docker = Mock(
+        side_effect=[
+            b"",
+            json.dumps([{"Id": image, "Architecture": "amd64", "Config": {"Labels": labels}}]),
+        ]
+    )
+    monkeypatch.setattr(activate, "DATA", tmp_path)
+    monkeypatch.setattr(activate, "authorize", Mock())
+    monkeypatch.setattr(activate, "docker", docker)
+    if layout == "tampered":
+        with pytest.raises(ValueError, match="unexpected"):
+            activate.receive(stream, "verify")
+        docker.assert_not_called()
+    else:
+        assert activate.receive(stream, "verify") == (commit, image)
+        assert docker.call_args_list[0].args[:2] == ("image", "load")
+        assert docker.call_args_list[1].args == ("image", "inspect", image)

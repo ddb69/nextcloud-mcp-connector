@@ -56,7 +56,7 @@ release. Resolve new manual edits in review. Do not patch live containers.
    off-host backup. Include current Apache vhost, HaRP configuration, certificates
    and Nextcloud/AppAPI configuration in the host backup. Never restore unrelated
    components during connector rollback. Keep the baseline image locally for probes.
-5. Check authenticated probe, image pull permissions, recovery rehearsal and SMTP
+5. Check authenticated probe, signed SSH image import, recovery rehearsal and SMTP
    settings. Test that the restricted key cannot run arbitrary commands. Account for
    a brief interruption during the same-name switch. Do not enable either gate yet.
 
@@ -67,18 +67,35 @@ Use repository secrets SSH_HOST, SSH_PORT, SSH_USER (ouroboros), SSH_PRIVATE_KEY
 MAIL_PASSWORD. As in Hydra, send from noreply@tharra.com to marco@tharra.com.
 Use the two existing mail secrets in this repository. SMTP submission uses mail.tharra.com port 587 and verified STARTTLS.
 Notification failure fails a separate job and cannot trigger rollback.
-The GHCR package must grant this repository Actions access. Publishing needs package
-write. Pulling uses a short-lived read-only job token via SSH stdin and a temporary
-Docker config on the runtime filesystem. Never store a PAT on the host. A stolen
-deployment key alone must not grant registry access. Limit package writers and
-review workflow changes. Any existing digest of the fixed package could be selected
-by a caller with key and package access.
+The main delivery job builds a local linux/amd64 image, saves it by ID without tags
+and streams it over pinned SSH. No package push, external artifact or registry
+credential is involved. Keep the independent upstream store/tag workflow out of
+this process. Never trigger it to deploy this service.
+
+The daemon owner needs system Python 3 with PyJWT and cryptography available
+under /usr/bin/python3 -I, a synchronized clock, HTTPS access to GitHub's OIDC
+keys and public commit API, and free space for the archive and imported image.
+The restricted key only invokes gate.sh. The first line carries the commit,
+image ID, archive SHA-256 and a short-lived GitHub OIDC token. Its audience
+binds these values and the operation. Never log the header. The helper validates
+the signature, lifetime, repository ID, workflow, event, hosted runner and
+commit, then checks the archive (512 MiB maximum), loads it privately, verifies
+the labels and checks main again before promotion. Signature or network errors
+stop delivery before cutover. No public transparency service is involved.
+
+For the initial PR rehearsal only, verify accepts a manually dispatched release.yml
+on feature/deck-safe-deploy at the exact SHA in the service owner's verify-commit
+file beside gate.sh. It requires the production marker to be absent, loads the
+image without starting it and checks the existing container. Remove the pin
+afterwards. The temporary test workflow is not part of the final release.
+Only ci.yml on a main push can authorize activate. Rollback uses retained local
+images and does not depend on GitHub connectivity.
 
 Only after separate approval create the service owner’s marker with
 `install -m 0600 /dev/null /home/ouroboros/.local/lib/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
-`enabled`. Only a protected main push with passing checks publishes. The activation
+`enabled`. Only a protected main push with passing checks transfers the image. The activation
 job serializes updates and rejects stale revisions. The host also locks. The job
-summary binds commit to immutable digest. No tags or store releases are triggered.
+summary binds commit to image ID and archive checksum. No tags or store releases are triggered.
 The next authorized merge can deploy. Do not replay old runs.
 
 ## Checks and recovery

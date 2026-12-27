@@ -1,37 +1,88 @@
-name: Connector import rehearsal
+# SPDX-FileCopyrightText: 2026 street1983nk
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Publish a release: build the multi arch image, push it to ghcr.io under the tag
+# that matches info.xml <version>, and attach the signed store archive to the
+# GitHub release. This is the phase 5 counterpart of the cacheonly build in ci.yml
+# (D-25): here, and only here, the image is pushed.
+#
+# Two ways in:
+#   - push a tag v<version>: the real release, builds, pushes and publishes.
+#   - run it by hand (workflow_dispatch) with dry_run=true (the default): builds the
+#     multi arch image WITHOUT pushing and builds the store archive WITHOUT a
+#     release, so the workflow itself can be tested without publishing anything.
+#
+# The store submission stays a manual step: it needs the private signing key that
+# belongs to the merged CSR certificate, which is not a repository secret. See
+# docs/store-submission.md.
+name: release
+
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
+        description: "Build only, do not push the image or publish a release"
         type: boolean
         default: true
+
+permissions:
+  contents: write
+  packages: write
+
 jobs:
-  deploy:
-    if: github.actor == 'ddb69' && github.ref == 'refs/heads/feature/deck-safe-deploy' && vars.CONNECTOR_DEPLOY != 'enabled' && inputs.dry_run
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: connector-production
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      result: ${{ steps.ssh.outputs.result }}
-      digest: ${{ steps.ssh.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@v7
+
+      - name: Decide dry run and version
+        id: cfg
+        # A tag push is always a real release. A manual run is a dry run unless the
+        # operator unticks the box. The version comes from the tag on a tag push and
+        # from info.xml on a manual run, and a tag must match info.xml <version>,
+        # because the store version and the pulled image tag have to be the same.
+        run: |
+          xml="$(grep -oP '(?<=<version>)[^<]+' appinfo/info.xml)"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [[ "$tag" != "$xml" ]]; then
+              echo "tag $tag does not match info.xml <version> $xml" >&2
+              exit 1
+            fi
+            echo "dry=false" >> "$GITHUB_OUTPUT"
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+            echo "version=$xml" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ghcr.io
+        if: ${{ steps.cfg.outputs.dry == 'false' }}
+        uses: docker/login-action@v4
         with:
-          persist-credentials: false
-      - name: Build private image locally
-        run: docker buildx build --platform linux/amd64 --load --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "connector:$GITHUB_SHA" .
-      - name: Transfer verified image
-        id: ssh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: bash deploy/transfer.sh verify
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the multi arch image (push only on a real release)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.cfg.outputs.dry == 'false' }}
+          tags: ghcr.io/${{ github.repository_owner }}/mcp_connector:${{ steps.cfg.outputs.version }}
+
+      - name: Build the store archive
+        run: scripts/build_store_release.sh "${{ steps.cfg.outputs.version }}"
+
+      - name: Attach the archive to the GitHub release
+        if: ${{ steps.cfg.outputs.dry == 'false' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/mcp_connector-${{ steps.cfg.outputs.version }}.tar.gz
