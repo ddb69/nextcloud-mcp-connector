@@ -53,7 +53,17 @@ HEALTHCHECK --interval=1s --timeout=2s CMD test -f /certs/frp/fixture
         *args,
         "fixture:old",
     )
-    run("exec", name, "sh", "-c", "echo persisted > /" + volume + "/record")
+    seed = """
+import sys,sqlite3
+for key in ("record","auth"):
+    with sqlite3.connect(sys.argv[1]+"/"+key) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE fixture (value TEXT)")
+        db.execute("INSERT INTO fixture VALUES ('persisted')")
+"""
+    run("exec", name, "python", "-c", seed, "/" + volume)
+    record = run("exec", name, "cat", "/" + volume + "/record")
+    check(record.startswith(b"SQLite format 3"))
     run("exec", "-u", "0", name, "sh", "-c", "echo cert > /certs/frp/fixture")
     with patch.object(app, "probe"):
         app.baseline()
@@ -75,7 +85,7 @@ HEALTHCHECK --interval=1s --timeout=2s CMD test -f /certs/frp/fixture
         check(app.snapshot(app.inspect(name)) == old)
         check(app.promote(old, new) == "deployed")
         check(run("exec", name, "cat", "/certs/frp/fixture").strip() == b"cert")
-        check(run("exec", name, "cat", "/" + volume + "/record").strip() == b"persisted")
+        check(run("exec", name, "cat", "/" + volume + "/record") == record)
         check(app.recover(json.loads((root / "state.json").read_text()), "previous") == "restored")
         check(app.snapshot(app.inspect(name)) == old)
         # Simulate loss of only the disposable containers and their test volume.
@@ -84,7 +94,7 @@ HEALTHCHECK --interval=1s --timeout=2s CMD test -f /certs/frp/fixture
         run("rm", old["id"], new["id"])
         run("volume", "rm", volume)
         check(app.rebuild(folder) == "restored")
-        check(run("exec", name, "cat", "/" + volume + "/record").strip() == b"persisted")
+        check(run("exec", name, "cat", "/" + volume + "/record") == record)
         owner = run("exec", name, "stat", "-c", "%u", "/" + volume + "/record")
         check(owner.strip() == b"10001")
         print("Image, certificates, volume, automatic rollback and manual recovery verified")

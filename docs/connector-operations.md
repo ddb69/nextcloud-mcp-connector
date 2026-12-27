@@ -48,7 +48,7 @@ release. Resolve new manual edits in review. Do not patch live containers.
 4. As that owner, run `/usr/bin/python3 -I /opt/nc-mcp/activate.py baseline`.
    No service stop. The helper saves the image, original inspect data, certificates
    and volume in a private staging directory, compares two volume captures, verifies
-   checksums and promotes the completed backup. Run in a quiet window. Equality
+   checksums and SQLite integrity on both isolated copies, rejects extra WAL or journal files and promotes the completed backup. Run in a quiet window. Equality
    cannot guarantee database consistency under concurrent writes. For a database
    with active writers require an application-consistent snapshot before activation.
    Keep the private baseline directory, state and probe configuration in encrypted

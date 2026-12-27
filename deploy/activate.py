@@ -6,10 +6,13 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path("/opt/nc-mcp")
@@ -261,6 +264,24 @@ def backup(folder, obj):
     verify_backup(folder)
 
 
+def verify_volume(path):
+    # The audited volume has two standalone SQLite files. Never ignore a live WAL.
+    with tarfile.open(path, "r:") as bundle, tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        entries = [m for m in bundle if not m.isdir()]
+        check(len(entries) == 2 and all(m.isfile() for m in entries))
+        for index, member in enumerate(entries):
+            stream = bundle.extractfile(member)
+            check(stream is not None)
+            copy = Path(tmp) / str(index)
+            copy.write_bytes(stream.read())
+            with copy.open("rb") as source:
+                check(source.read(16) == b"SQLite format 3\x00")
+            with closing(sqlite3.connect(copy.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA temp_store=MEMORY")
+                check(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+
+
 def verify_backup(folder):
     expected = json.loads((folder / "checksums.json").read_text())
     check(
@@ -268,6 +289,7 @@ def verify_backup(folder):
         == {"inspect.json", "image.tar", "frp.tar", "ca-certificates.tar", VOLUME + ".tar"}
     )
     check(all(checksum(folder / name) == value for name, value in expected.items()))
+    verify_volume(folder / (VOLUME + ".tar"))
 
 
 def baseline():

@@ -98,3 +98,23 @@ def test_report():
     msg = notify.report(env)
     assert "Rollback fehlgeschlagen" in msg.get_content()
     assert "hidden" not in msg.as_string()
+
+
+def test_wal_capture_must_be_self_contained(tmp_path):
+    import sqlite3
+    import tarfile
+    from contextlib import closing
+
+    bundle = tmp_path / "backup.tar"
+    dbfile = tmp_path / "example"
+    with closing(sqlite3.connect(dbfile)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE fixture (value TEXT)")
+    with tarfile.open(bundle, "w") as archive:
+        for name in ("data", "auth"):
+            archive.add(dbfile, arcname=name)
+    activate.verify_volume(bundle)
+    with tarfile.open(bundle, "a") as archive:
+        archive.add(dbfile, arcname="data-wal")
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.verify_volume(bundle)
