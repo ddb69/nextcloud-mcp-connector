@@ -29,6 +29,7 @@ jobs:
           uv run python -m compileall -q src scripts deploy tests
           bash -n deploy/gate.sh
           bash -n deploy/install.sh
+          bash -n deploy/transfer.sh
           docker compose -f compose.test.yml config -q
           HP_SHARED_KEY=$(openssl rand -hex 32) docker compose -f compose.exapp.yml config -q
           python3 -m json.tool deploy/main-protection.json >/dev/null
@@ -204,92 +205,39 @@ jobs:
         if: failure()
         run: docker compose -f compose.test.yml logs --tail=200
 
-  publish:
+  deploy:
     if: github.ref_protected && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
     needs: [unit, image, exapp, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Publish commit image
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
-          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --platform linux/amd64 --push \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --metadata-file "$RUNNER_TEMP/build.json" \
-            -t "ghcr.io/ddb69/mcp_connector:sha-$GITHUB_SHA" .
-          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
-          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
-          echo "$GITHUB_SHA $digest" >> "$GITHUB_STEP_SUMMARY"
-
-  deploy:
-    needs: publish
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
     concurrency:
       group: connector-production
       cancel-in-progress: false
     permissions:
       contents: read
-      packages: read
+      id-token: write
     outputs:
       result: ${{ steps.ssh.outputs.result }}
+      digest: ${{ steps.ssh.outputs.digest }}
     steps:
-      - name: Activate verified digest
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build private image locally
+        run: docker buildx build --platform linux/amd64 --load --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "connector:$GITHUB_SHA" .
+      - name: Transfer verified image
         id: ssh
         env:
           GH_TOKEN: ${{ github.token }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
-          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
-          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
-          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$SSH_USER" == ouroboros ]]
-          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT <= 65535 )) || exit 1
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          umask 077
-          key="$RUNNER_TEMP/connector_key"
-          hosts="$RUNNER_TEMP/connector_hosts"
-          trap 'rm -f "$key" "$hosts"' EXIT
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
-          rc=0
-          status=$(printf '%s\n%s\n' "$DIGEST" "$GH_TOKEN" | ssh -F /dev/null -T -p "$SSH_PORT" -i "$key" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=15 \
-            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o UserKnownHostsFile="$hosts" \
-            "$SSH_USER@$SSH_HOST" activate) || rc=$?
-          case "$status" in
-            deployed|rolled_back|rollback_failed) ;;
-            *) status=unknown ;;
-          esac
-          echo "result=$status" >> "$GITHUB_OUTPUT"
-          echo "Activation: $status" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$rc" == 0 && "$status" == deployed ]]
+        run: bash deploy/transfer.sh activate
 
   notify:
-    needs: [publish, deploy]
+    needs: deploy
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -306,5 +254,5 @@ jobs:
           MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
           RESULT: ${{ needs.deploy.result }}
           ACTIVATION: ${{ needs.deploy.outputs.result }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
+          DIGEST: ${{ needs.deploy.outputs.digest }}
         run: python3 -I deploy/notify.py

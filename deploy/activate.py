@@ -1,6 +1,5 @@
 """Connector helper for the existing rootless AppAPI daemon owner."""
 
-import base64
 import hashlib
 import json
 import os
@@ -20,7 +19,6 @@ DATA = Path("/home/ouroboros/.local/state/nc-mcp")
 RUNTIME = Path("/run/user/1004")
 NAME = "nc_app_mcp_connector"
 VOLUME = NAME + "_data"
-IMAGE = "ghcr.io/ddb69/mcp_connector@"
 CERTS = ("/certs/frp", "/usr/local/share/ca-certificates")
 APP_KEYS = {
     "AA_VERSION",
@@ -60,21 +58,80 @@ def check(condition):
         raise ValueError("unexpected deployment state")
 
 
-def candidate(digest):
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ValueError("invalid digest")
-    return IMAGE + digest
+REPO = "ddb69/nextcloud-mcp-connector"
+ISSUER = "https://token.actions.githubusercontent.com"
+MAX_ARCHIVE = 512 * 1024 * 1024
 
 
-def pull(image, token):
-    check(0 < len(token) < 2048 and token.isascii() and token.isprintable())
-    with tempfile.TemporaryDirectory(dir=RUNTIME) as folder:
-        auth = base64.b64encode(("ddb69:" + token).encode()).decode()
-        (Path(folder) / "config.json").write_text(
-            json.dumps({"auths": {"ghcr.io": {"auth": auth}}})
-        )
-        docker("--config", folder, "pull", image, timeout=180)
-    return json.loads(docker("image", "inspect", image))[0]["Id"]
+def authorize(token, mode, commit, image, digest):
+    import jwt
+
+    check(mode in ("verify", "activate"))
+    check(re.fullmatch("[0-9a-f]{40}", commit))
+    check(re.fullmatch("sha256:[0-9a-f]{64}", image))
+    check(re.fullmatch("[0-9a-f]{64}", digest))
+    audience = f"nc-mcp:{mode}:{commit}:{image}:{digest}"
+    keys = jwt.PyJWKClient(ISSUER + "/.well-known/jwks", timeout=10)
+    claims = jwt.decode(
+        token,
+        keys.get_signing_key_from_jwt(token).key,
+        algorithms=["RS256"],
+        issuer=ISSUER,
+        audience=audience,
+        options={"require": ["exp", "iat", "nbf"], "strict_aud": True},
+    )
+    live = mode == "activate"
+    ref = "refs/heads/main" if live else "refs/heads/feature/deck-safe-deploy"
+    workflow = "ci" if live else "release"
+    expected = {
+        "repository": REPO,
+        "repository_id": "1376163499",
+        "ref": ref,
+        "event_name": "push" if live else "workflow_dispatch",
+        "workflow_ref": f"{REPO}/.github/workflows/{workflow}.yml@{ref}",
+        "workflow_sha": commit,
+        "sha": commit,
+        "runner_environment": "github-hosted",
+    }
+    check(all(claims.get(k) == v for k, v in expected.items()))
+    if not live:
+        check((ROOT / "verify-commit").read_text().strip() == commit)
+
+
+def check_main(commit):
+    from urllib.request import urlopen
+
+    with urlopen(f"https://api.github.com/repos/{REPO}/commits/main", timeout=10) as response:
+        check(json.load(response)["sha"] == commit)
+
+
+def receive(stream, mode):
+    header = stream.readline(16384)
+    check(header.endswith(b"\n"))
+    commit, image, digest, token = header.decode("ascii").strip().split(" ")
+    authorize(token, mode, commit, image, digest)
+    with tempfile.TemporaryDirectory(dir=DATA) as folder:
+        archive = Path(folder) / "image.tar"
+        with archive.open("wb") as target:
+            while chunk := stream.read(1024 * 1024):
+                check(target.tell() + len(chunk) <= MAX_ARCHIVE)
+                target.write(chunk)
+        check(checksum(archive) == digest)
+        with tarfile.open(archive, "r:") as bundle:
+            manifest = bundle.extractfile("manifest.json")
+            check(manifest is not None)
+            (entry,) = json.load(manifest)
+            check(not entry.get("RepoTags"))
+            config = bundle.extractfile(entry["Config"])
+            check(config is not None)
+            check("sha256:" + hashlib.sha256(config.read()).hexdigest() == image)
+        docker("image", "load", "-i", str(archive), timeout=180)
+    loaded = json.loads(docker("image", "inspect", image))[0]
+    check(loaded["Id"] == image and loaded["Architecture"] == "amd64")
+    labels = loaded["Config"]["Labels"]
+    check(labels["org.opencontainers.image.revision"] == commit)
+    check(labels["org.opencontainers.image.source"] == "https://github.com/" + REPO)
+    return commit, image
 
 
 def environment(obj):
@@ -338,20 +395,31 @@ def recover(state, command):
     return "restored"
 
 
-def deploy(state):
-    check((ROOT / "enabled").is_file())
-    image = candidate(sys.stdin.readline(74).rstrip("\n"))
-    token = sys.stdin.readline(2049).rstrip("\n")
+def deploy(state, mode="activate"):
+    live = mode == "activate"
+    check((ROOT / "enabled").is_file() == live)
+    if not live:
+        check(mode == "verify" and (ROOT / "verify-commit").is_file())
     old = state["current"]
+    check(snapshot(inspect(NAME)) == old)
+    signal.alarm(360)
+    try:
+        commit, image = receive(sys.stdin.buffer, mode)
+    finally:
+        signal.alarm(0)
+    if not live:
+        check(snapshot(inspect(NAME)) == old)
+        return "verified"
     healthy(old)
-    image_id = pull(image, token)
-    if image_id == old["image"]:
+    check_main(commit)
+    if image == old["image"]:
         return "deployed"
     source = inspect(NAME)
     check(snapshot(source) == old)
     certs = {path: capture(old["id"], path) for path in CERTS}
     new = prepare(image, source, certs)
-    check(new["image"] == image_id)
+    check(new["image"] == image)
+    check((ROOT / "enabled").is_file())
     check(snapshot(inspect(NAME)) == old)
     (DATA / "transaction.json").write_text(json.dumps([old["id"], new["id"]]))
     return promote(old, new)
@@ -382,7 +450,8 @@ def main():
         if sys.argv[1:] in (["recover"], ["previous"]):
             return recover(state, sys.argv[1])
         check(not sys.argv[1:])
-        return deploy(state)
+        check(sys.argv[1:] in (["activate"], ["verify"]))
+        return deploy(state, sys.argv[1])
 
 
 if __name__ == "__main__":
@@ -391,4 +460,4 @@ if __name__ == "__main__":
     except Exception:
         sys.exit("preflight_or_recovery_failed")
     print(result)
-    sys.exit(0 if result in ("baseline", "deployed", "restored") else 1)
+    sys.exit(0 if result in ("baseline", "deployed", "restored", "verified") else 1)

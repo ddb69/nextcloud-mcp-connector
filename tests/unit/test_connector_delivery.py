@@ -32,8 +32,63 @@ def test_transaction(monkeypatch, effects, expected):
 
 @pytest.mark.parametrize("value", ["latest", "sha256:123", "sha256:" + "0" * 64 + " --privileged"])
 def test_digest_only(value):
-    with pytest.raises(ValueError, match="digest"):
-        activate.candidate(value)
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.authorize("invalid", "activate", "a" * 40, value, "b" * 64)
+
+
+def test_oidc_binding(monkeypatch):
+    import jwt
+
+    commit = "a" * 40
+    image = "sha256:" + "b" * 64
+    digest = "c" * 64
+    claims = {
+        "repository": activate.REPO,
+        "repository_id": "1376163499",
+        "ref": "refs/heads/main",
+        "event_name": "push",
+        "workflow_ref": activate.REPO + "/.github/workflows/ci.yml@refs/heads/main",
+        "workflow_sha": commit,
+        "sha": commit,
+        "runner_environment": "github-hosted",
+    }
+    monkeypatch.setattr(jwt, "PyJWKClient", Mock())
+    decode = Mock(return_value=claims)
+    monkeypatch.setattr(jwt, "decode", decode)
+    activate.authorize("token", "activate", commit, image, digest)
+    assert decode.call_args.kwargs["audience"] == f"nc-mcp:activate:{commit}:{image}:{digest}"
+    assert decode.call_args.kwargs["algorithms"] == ["RS256"]
+    for field in claims:
+        decode.return_value = {**claims, field: "unexpected"}
+        with pytest.raises(ValueError, match="unexpected"):
+            activate.authorize("token", "activate", commit, image, digest)
+    decode.return_value = claims
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.authorize("token", "verify", commit, image, digest)
+
+
+def test_damaged_transfer_cannot_load(monkeypatch, tmp_path):
+    import io
+
+    monkeypatch.setattr(activate, "DATA", tmp_path)
+    monkeypatch.setattr(activate, "authorize", Mock())
+    docker = Mock()
+    monkeypatch.setattr(activate, "docker", docker)
+    for data in (b"incomplete", b"commit image digest proof\ntampered"):
+        with pytest.raises(ValueError, match="unexpected"):
+            activate.receive(io.BytesIO(data), "verify")
+    docker.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_verify_requires_disabled_gate_and_explicit_pin(monkeypatch, tmp_path):
+    monkeypatch.setattr(activate, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.deploy({}, "verify")
+    (tmp_path / "verify-commit").touch()
+    (tmp_path / "enabled").touch()
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.deploy({}, "verify")
 
 
 def test_drift(tmp_path):
