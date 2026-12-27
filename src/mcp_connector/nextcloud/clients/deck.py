@@ -28,8 +28,9 @@ exact-title confirmation in the tool. No board-sharing or permission writes are 
 """
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -176,7 +177,7 @@ async def create_card(
     if description:
         body["description"] = description
     if duedate:
-        body["duedate"] = check_duedate(duedate)
+        body["duedate"] = instant(duedate).isoformat()
 
     response = await client.post(
         api_url(creds, f"/boards/{board}/stacks/{stack}/cards"),
@@ -198,25 +199,40 @@ async def update_card(
     description: str | None = None,
     duedate: str | None = None,
     color: str | None = None,
+    done: bool | None = None,
 ) -> dict[str, Any]:
     """Update selected card fields while preserving the complete Deck update contract."""
     normalized_color = check_card_color(color) if color is not None else None
     board, stack, card = _card_path(board_id, stack_id, card_id)
     current = await get_card(client, creds, board, stack, card)
+    if str(current.get("stackId", stack)) != stack or str(current.get("id")) != card:
+        raise ToolError(message="Card location changed.", hint="Refresh deck_browse.")
+    if done is not None and ("done" not in current or type(done) is not bool):
+        raise ToolError(
+            message="Cannot set done.", hint="Requires Deck done support and a boolean."
+        )
     body = {
         **current,
         "id": int(card),
         "stackId": int(stack),
-        "title": check_title(title if title is not None else str(current.get("title") or "")),
+        "title": check_title(title) if title is not None else current["title"],
         "type": current.get("type") or CARD_TYPE,
         "description": description if description is not None else current.get("description") or "",
         "order": current.get("order", DEFAULT_CARD_ORDER),
         "archived": bool(current.get("archived", False)),
         "deletedAt": current.get("deletedAt", 0),
-        "duedate": check_duedate(duedate)
+        "duedate": instant(duedate).isoformat()
         if duedate
         else (None if duedate == "" else current.get("duedate")),
     }
+    if done is not None:
+        if bool(current["done"]) == done and title is description is duedate is color is None:
+            return current
+        body["done"] = (
+            (current["done"] or datetime.now(UTC).replace(microsecond=0).isoformat())
+            if done
+            else None
+        )
     if color is not None:
         body["color"] = normalized_color
     response = await client.put(
@@ -225,7 +241,34 @@ async def update_card(
         headers=dict(DECK_HEADERS),
         auth=creds.auth(),
     )
-    return _as_dict(ocs.parse_app_json(response, what=f"the updated card {card}"), what="a card")
+    updated = _as_dict(ocs.parse_app_json(response, what=f"the updated card {card}"), what="a card")
+    if done is None and duedate is None:
+        return updated
+    saved = await get_card(client, creds, board, stack, card)
+    for key in (
+        "id",
+        "stackId",
+        "archived",
+        "order",
+        "title",
+        "description",
+        "color",
+        "startdate",
+        "done",
+        "duedate",
+    ):
+        if key not in current and not (key == "duedate" and duedate is not None):
+            continue
+        actual, expected = saved.get(key), body.get(key)
+        if key in ("done", "duedate", "startdate"):
+            actual = instant(actual) if actual else None
+            expected = instant(expected) if expected else None
+        if key not in saved or actual != expected:
+            raise ToolError(
+                message=f"Could not verify {key} after update.",
+                hint="Refresh the card before retrying.",
+            )
+    return saved
 
 
 async def move_card(
@@ -244,6 +287,17 @@ async def move_card(
     check_order(order)
 
     current = await get_card(client, creds, board, stack, card)
+    if str(current.get("stackId", stack)) != stack:
+        raise ToolError(message="Card moved.", hint="Refresh deck_browse.")
+    if stack != target:
+        stacks = {str(item["id"]): item for item in await get_stacks(client, creds, board)}
+        if stack not in stacks or target not in stacks:
+            raise ToolError(message="Unknown stack.", hint="Choose two stacks on this board.")
+        if stacks[stack].get("isDoneColumn") or stacks[target].get("isDoneColumn"):
+            raise ToolError(
+                message="Deck would change completion on this move.",
+                hint="Choose stacks without automatic completion.",
+            )
     body = {
         **current,
         "stackId": int(target),
@@ -258,7 +312,14 @@ async def move_card(
     )
     ocs.parse_app_json(response, what=f"the moved card {card}")
 
-    return await get_card(client, creds, board, target, card)
+    saved = await get_card(client, creds, board, target, card)
+    if str(saved.get("stackId")) != target or any(
+        saved.get(key) != current.get(key) for key in ("done", "archived")
+    ):
+        raise ToolError(
+            message="Unexpected state after move.", hint="Refresh deck_browse before retrying."
+        )
+    return saved
 
 
 def check_card_color(color: str) -> str | None:
@@ -512,11 +573,29 @@ def check_title(title: str) -> str:
     return value
 
 
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def instant(value: str) -> datetime:
+    return datetime.fromisoformat(check_duedate(value)).astimezone(UTC)
+
+
 def check_duedate(duedate: str) -> str:
     """Return the ISO-8601 due date, or refuse before the request."""
-    value = (duedate or "").strip()
+    value = duedate.strip() if isinstance(duedate, str) else ""
     try:
-        datetime.fromisoformat(value)
+        date = datetime.fromisoformat(value)
+        if date.tzinfo is None:
+            local = date.replace(tzinfo=BERLIN)
+            if local.utcoffset() != local.replace(fold=1).utcoffset():
+                raise ToolError(
+                    message="Ambiguous or nonexistent Berlin time.",
+                    hint="Include an explicit UTC offset.",
+                )
+            value = local.isoformat()
+        date.replace(tzinfo=date.tzinfo or BERLIN).astimezone(UTC)
+    except OverflowError:
+        raise ToolError(message="Date outside supported range.", hint=_DATE_HINT) from None
     except ValueError:
         raise ToolError(
             message=f"{duedate!r} is not an ISO-8601 date.",

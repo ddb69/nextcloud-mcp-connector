@@ -9,6 +9,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -21,6 +24,15 @@ jobs:
         run: uv sync --frozen
       # ruff runs over the whole repository, not over src: a lint gate that only sees the
       # package lets scripts, tests and the whitelist rot.
+      - name: Syntax and Compose configuration
+        run: |
+          uv run python -m compileall -q src scripts deploy tests
+          bash -n deploy/gate.sh
+          bash -n deploy/install.sh
+          bash -n deploy/transfer.sh
+          docker compose -f compose.test.yml config -q
+          HP_SHARED_KEY=$(openssl rand -hex 32) docker compose -f compose.exapp.yml config -q
+          python3 -m json.tool deploy/main-protection.json >/dev/null
       - name: Lint
         run: uv run ruff check .
       - name: Format check
@@ -33,7 +45,7 @@ jobs:
       - name: Dead code check
         run: uv run vulture src scripts vulture_whitelist.py
       - name: Unit and contract tests
-        run: uv run pytest tests/unit tests/contract
+        run: uv run python -m pytest tests/unit tests/contract
       # Armed at the measured size plus 15 percent, plus a per tool ceiling (see the
       # comment in the script), so a nineteenth tool or a single description that grows
       # into a paragraph fails here.
@@ -43,7 +55,7 @@ jobs:
         # Client matrix and restart proof run without Nextcloud: tools/list never
         # reaches the cloud. Keeping them here means SRV-01 and SRV-05 are checked on
         # every push, not only in the slower integration job.
-        run: uv run pytest -m matrix
+        run: uv run python -m pytest -m matrix
 
   image:
     runs-on: ubuntu-latest
@@ -60,6 +72,11 @@ jobs:
         # workflow at all. cacheonly keeps the build honest without producing an artifact
         # that someone could mistake for a release.
         run: docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly .
+
+      - name: Rehearse AppAPI container recovery on the disposable runner
+        run: |
+          docker buildx build --platform linux/amd64 --load -t connector-check:local .
+          python3 -m deploy.rehearse
 
   exapp:
     runs-on: ubuntu-latest
@@ -171,7 +188,7 @@ jobs:
       - name: Integration tests against Nextcloud
         run: |
           set -a && . ./.env.test && set +a
-          uv run pytest -m integration
+          uv run python -m pytest -m integration
       - name: Client matrix against the running HTTP server (SRV-01, SRV-05)
         run: |
           set -a && . ./.env.test && set +a
@@ -187,3 +204,55 @@ jobs:
       - name: Nextcloud logs on failure
         if: failure()
         run: docker compose -f compose.test.yml logs --tail=200
+
+  deploy:
+    if: github.ref_protected && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
+    needs: [unit, image, exapp, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: connector-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      result: ${{ steps.ssh.outputs.result }}
+      digest: ${{ steps.ssh.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build private image locally
+        run: docker buildx build --platform linux/amd64 --load --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "connector:$GITHUB_SHA" .
+      - name: Transfer verified image
+        id: ssh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: bash deploy/transfer.sh activate
+
+  notify:
+    needs: deploy
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+      - name: Send deployment result
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          RESULT: ${{ needs.deploy.result }}
+          ACTIVATION: ${{ needs.deploy.outputs.result }}
+          DIGEST: ${{ needs.deploy.outputs.digest }}
+        run: python3 -I deploy/notify.py

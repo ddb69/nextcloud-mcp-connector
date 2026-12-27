@@ -1128,7 +1128,9 @@ async def test_the_registered_tool_carries_an_output_schema_and_only_an_id() -> 
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
     assert "fetch" in tools, "the ChatGPT profile needs a tool named exactly fetch"
+    assert "card:123" in (tools["deck_browse"].description or "")
     tool = tools["fetch"]
+    assert "card:123" in (tool.description or "")
 
     assert tool.output_schema is not None, "ChatGPT expects structured output here"
     assert set(tool.output_schema.get("properties", {})) == {
@@ -1681,3 +1683,47 @@ async def test_a_url_inside_a_cell_is_text_and_is_never_requested(clients: NcCli
     assert foreign.call_count == 0, "a cell value is content, never a destination"
     assert CELL_DOMAIN in result["text"], "and it arrives as the text it is"
     assert CELL_DOMAIN not in result["url"], "the link of the answer is built from the instance"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("detail", [False, True])
+async def test_card_id_preserves_full_markdown(clients: NcClients, detail: bool) -> None:
+    description = "  ## Grüße\r\n\r\n- [x] **ok**  \r\n- [ ] offen\n" * 2000 + "\nEnde  \n"
+    card = {"id": 102, "stackId": 11, "title": "Test"}
+    if not detail:
+        card["description"] = description
+    with respx.mock(assert_all_called=True) as mock:
+        mock_capabilities(mock, deck=DECK_INSTALLED)
+        mock.get(f"{DECK_API}/boards").respond(200, json=[{"id": 2}])
+        mock.get(f"{DECK_API}/boards/2/stacks").respond(200, json=[{"id": 11, "cards": [card]}])
+        if detail:
+            mock.get(f"{DECK_API}/boards/2/stacks/11/cards/102").respond(
+                200, json={**card, "description": description}
+            )
+        result = FetchResult(**await chatgpt.fetch(clients, "card:102"))
+    assert result.text == description
+    assert "description" not in (result.metadata or {})
+
+
+@pytest.mark.anyio
+async def test_literal_card_markers_are_lossless_data(clients: NcClients) -> None:
+    description = f"Example:\n\n{chatgpt.FINAL_TRUNCATION}\n"
+    with respx.mock(assert_all_called=True) as mock:
+        mock_capabilities(mock, deck=DECK_INSTALLED)
+        mock.get(f"{DECK_API}/boards/2/stacks/11/cards/102").respond(
+            200, json={"id": 102, "description": description}
+        )
+        result = await chatgpt.fetch(clients, "card:2:11:102")
+    assert result["metadata"]["description"] == description
+    assert chatgpt.FINAL_TRUNCATION not in result["text"]
+
+
+@pytest.mark.anyio
+async def test_card_detail_respects_denied_access(clients: NcClients) -> None:
+    with respx.mock(assert_all_called=True) as mock:
+        mock_capabilities(mock, deck=DECK_INSTALLED)
+        mock.get(f"{DECK_API}/boards/2/stacks/11/cards/102").respond(
+            403, json={"status": 403, "message": "Permission denied"}
+        )
+        with pytest.raises(ToolError, match="Permission denied"):
+            await chatgpt.fetch(clients, "card:2:11:102")

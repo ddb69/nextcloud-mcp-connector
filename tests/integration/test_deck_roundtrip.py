@@ -28,6 +28,7 @@ from mcp_connector.errors import ToolError
 from mcp_connector.nextcloud import NcClients, capabilities
 from mcp_connector.nextcloud.clients import deck as deck_client
 from mcp_connector.nextcloud.credentials import Credentials
+from mcp_connector.tools import chatgpt
 from mcp_connector.tools import deck as deck_tools
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -108,13 +109,18 @@ async def test_a_new_card_is_findable_under_its_canonical_id(clients: NcClients)
     board_id, stack_id = await _board_and_stack(clients)
     title = unique_title()
 
+    description = "# Grüße aus Hamburg, Straße 1\n\n- [x] **Geprüft**\n- [ ] Offen"
     created = await deck_tools.create_card(
         clients,
         board_id=str(board_id),
         stack_id=str(stack_id),
         title=title,
-        description="Grüße aus Hamburg, Straße 1",
+        description=description,
     )
+    for identifier in (created["id"], "card:" + created["id"].rsplit(":", 1)[-1]):
+        fetched = await chatgpt.fetch(clients, identifier)
+        assert fetched["id"] == created["id"]
+        assert fetched["text"] == description
     assert created["id"] == f"card:{board_id}:{stack_id}:{created['id'].rsplit(':', 1)[-1]}"
 
     found = await deck_tools.browse(clients, level="cards", board_id=str(board_id), limit=100)
@@ -172,3 +178,29 @@ async def test_browsing_an_unknown_board_reports_it_instead_of_guessing(
         await deck_tools.browse(clients, level="stacks", board_id="99999999")
 
     assert excinfo.value.hint
+
+
+async def test_completion_and_due_roundtrip(
+    clients: NcClients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NC_MCP_DECK_MANAGE", "on")
+    board, stack = await _board_and_stack(clients)
+    created = await deck_tools.create_card(clients, str(board), str(stack), unique_title())
+    for done, date in [(True, "2027-01-01T12:00"), (False, "")]:
+        result = await deck_tools.manage(
+            clients,
+            "update_card",
+            str(board),
+            str(stack),
+            created["id"].split(":")[-1],
+            done=done,
+            duedate=date,
+        )
+        assert bool(result["done"]) == done
+        assert result["stackId"] == stack
+        assert not result["archived"]
+        assert bool(result["duedate"]) == bool(date)
+        if date:
+            assert deck_client.instant(result["duedate"]) == deck_client.instant(
+                "2027-01-01T11:00Z"
+            )

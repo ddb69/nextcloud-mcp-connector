@@ -1,28 +1,10 @@
-"""Deck tools: one browse tool with a level, and one create-only write (D-06, TOOL-04).
+"""Deck navigation, creation and opt-in management."""
 
-**One tool, three levels.** ``deck_browse(level=...)`` walks boards, stacks and cards.
-Three separate tools would cost three slots in every client that limits them and three
-schemas in every ``tools/list``, for navigation the model can express in one enum value.
-The answer envelope is the same on every level (``level``, ``count``, ``results``), so the
-model learns one shape instead of three.
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Literal
 
-**No N+1, by construction.** ``GET /boards/{id}/stacks`` already contains the cards, so
-``level="cards"`` is exactly one HTTP request no matter how many stacks a board has. Asking
-each stack for its cards separately would re-fetch a payload Deck already sent, and a unit
-test counts the requests so it stays that way.
-
-**Two things are explained before they can fail.** A missing Deck app stops both tools at
-the capabilities check, before the first Deck request (SRV-04). And a user whose Nextcloud
-forbids board creation is checked against the board's own permissions instead of being
-walked into a 403: ``canCreateBoards`` governs new boards, not cards on an existing board,
-so the honest question is whether *this* board grants an edit permission (threat T-01-63).
-
-Deliberately absent: update, delete, board or stack creation. The client below has no code
-for any of it, which is what makes the create-only annotation of ``deck_create_card``
-honest rather than a promise (threat T-01-62).
-"""
-
-from typing import Any
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .. import config, ids
 from ..errors import ToolError
@@ -41,6 +23,60 @@ _LEVEL_HINT = f"Use one of: {', '.join(LEVELS)}."
 _BOARD_HINT = "Call deck_browse with level=boards first; it lists the board ids."
 
 
+class Filters(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    done: bool | None = None
+    label: str = ""
+    user: str = ""
+    text: str = ""
+    due: Literal["today", "overdue", "none", "any"] | None = None
+    since: str = ""
+    until: str = ""
+
+    def predicate(self) -> Callable[[dict[str, Any]], bool]:
+        lower = deck_client.instant(self.since) if self.since else None
+        upper = deck_client.instant(self.until) if self.until else None
+        if (lower and upper and lower >= upper) or (self.due == "none" and (lower or upper)):
+            raise ToolError(message="Conflicting due range.", hint="Use since < until or due=none.")
+        now = datetime.now(UTC)
+        today = now.astimezone(deck_client.BERLIN).date()
+
+        def matches(card: dict[str, Any]) -> bool:
+            if self.done is not None:
+                if "done" not in card:
+                    raise ToolError(message="Deck omitted done.", hint="Check Deck version.")
+                if bool(card["done"]) != self.done:
+                    return False
+            if self.label and not any(
+                str(item.get("id")) == self.label for item in card.get("labels") or []
+            ):
+                return False
+            if self.user and not any(
+                (item.get("participant") or {}).get("uid") == self.user and item.get("type", 0) == 0
+                for item in card.get("assignedUsers") or []
+            ):
+                return False
+            if self.text and not any(
+                self.text.casefold() in str(card.get(key) or "").casefold()
+                for key in ("title", "description")
+            ):
+                return False
+            if not (lower or upper or self.due):
+                return True
+            if not card.get("duedate"):
+                return self.due == "none"
+            due = deck_client.instant(card["duedate"])
+            return (
+                self.due != "none"
+                and (not lower or due >= lower)
+                and (not upper or due < upper)
+                and (self.due != "today" or due.astimezone(deck_client.BERLIN).date() == today)
+                and (self.due != "overdue" or due < now)
+            )
+
+        return matches
+
+
 async def browse(
     clients: NcClients,
     level: str = "boards",
@@ -48,16 +84,29 @@ async def browse(
     stack_id: str | None = None,
     limit: int = DEFAULT_LIMIT,
     archived: bool = False,
+    filters: str = "{}",
+    offset: int = 0,
 ) -> dict[str, Any]:
     """Walk the user's Deck: boards, the stacks of a board, or its cards."""
     if level not in LEVELS:
         raise ToolError(message=f"{level!r} is not a Deck level.", hint=_LEVEL_HINT)
     capped = min(max(limit, 1), MAX_LIMIT)
 
+    try:
+        criteria = Filters.model_validate_json(filters)
+    except ValidationError:
+        raise ToolError(
+            message="Invalid Deck filters.", hint="Check JSON keys and types in deck_browse."
+        ) from None
+    if offset < 0 or (level != "cards" and criteria.model_fields_set):
+        raise ToolError(
+            message="Invalid offset or filter level.", hint="Use offset >= 0 and filter cards only."
+        )
+    matches = criteria.predicate()
     await capabilities.require_app(clients, APP)
 
     if level == "boards":
-        return _envelope(level, await _boards(clients), capped)
+        return _envelope(level, await _boards(clients), capped, offset)
 
     board = (board_id or "").strip()
     if not board:
@@ -66,12 +115,30 @@ async def browse(
             hint=_BOARD_HINT,
         )
 
-    stacks = await deck_client.get_stacks(clients.client, clients.creds, board, archived=archived)
-    if level == "stacks":
-        return _envelope(level, [_stack(stack) for stack in stacks], capped)
-    return _envelope(
-        level, _cards(clients, board, stacks, (stack_id or "").strip(), archived=archived), capped
-    )
+    across = level == "cards" and board == "*"
+    boards = [str(b["id"]) for b in await _boards(clients)] if across else [board]
+    results = []
+    for current in boards:
+        stacks = await deck_client.get_stacks(
+            clients.client, clients.creds, current, archived=archived
+        )
+        if level == "stacks":
+            return _envelope(level, [_stack(stack) for stack in stacks], capped, offset)
+        if across and stack_id and not any(str(row.get("id")) == stack_id for row in stacks):
+            continue
+        results.extend(
+            _cards(
+                clients,
+                current,
+                stacks,
+                (stack_id or "").strip(),
+                archived=archived,
+                matches=matches,
+            )
+        )
+        if len(results) > offset + capped:
+            break
+    return _envelope(level, results, capped, offset)
 
 
 async def create_card(
@@ -156,6 +223,7 @@ async def manage(
     title: str = "",
     description: str | None = None,
     duedate: str | None = None,
+    done: bool | None = None,
     target_stack_id: str = "",
     label_id: str = "",
     color: str | None = None,
@@ -229,6 +297,7 @@ async def manage(
             title=title or None,
             description=description,
             duedate=duedate,
+            done=done,
             color=color,
         )
     if action in {"move_card", "reorder_card"}:
@@ -356,6 +425,7 @@ def _stack(stack: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": stack.get("id"),
         "title": str(stack.get("title") or ""),
+        **({"is_done_column": bool(stack["isDoneColumn"])} if "isDoneColumn" in stack else {}),
         "cards": len(cards) if isinstance(cards, list) else 0,
         "order": stack.get("order"),
     }
@@ -366,6 +436,7 @@ def _cards(
     board: str,
     stacks: list[dict[str, Any]],
     stack_filter: str,
+    matches: Callable[[dict[str, Any]], bool],
     *,
     archived: bool = False,
 ) -> list[dict[str, Any]]:
@@ -388,7 +459,8 @@ def _cards(
             if (
                 not isinstance(card, dict)
                 or card.get("deletedAt")
-                or (card.get("archived") and not archived)
+                or bool(card.get("archived", archived)) != archived
+                or not matches(card)
             ):
                 continue
             card_id = card.get("id")
@@ -404,8 +476,11 @@ def _cards(
                 "url": deck_client.web_url(clients.creds, card_id),
                 "color": card.get("color"),
                 "order": card.get("order"),
-                "archived": bool(card.get("archived")),
+                "archived": bool(card.get("archived", archived)),
+                "done": bool(card["done"]) if "done" in card else None,
             }
+            if card.get("done"):
+                entry["done_at"] = card["done"]
             if card.get("duedate"):
                 entry["duedate"] = card["duedate"]
             results.append(entry)
@@ -445,10 +520,13 @@ def _can_edit(board: dict[str, Any]) -> bool:
     return bool(permissions.get("PERMISSION_EDIT"))
 
 
-def _envelope(level: str, results: list[dict[str, Any]], limit: int) -> dict[str, Any]:
+def _envelope(
+    level: str, results: list[dict[str, Any]], limit: int, offset: int = 0
+) -> dict[str, Any]:
     """One answer shape for all three levels, truncation named instead of silent."""
-    kept = results[:limit]
+    kept = results[offset : offset + limit]
     answer: dict[str, Any] = {"level": level, "count": len(kept), "results": kept}
-    if len(results) > len(kept):
+    if len(results) > offset + len(kept):
+        answer["next_offset"] = offset + len(kept)
         answer["truncated"] = True
     return answer

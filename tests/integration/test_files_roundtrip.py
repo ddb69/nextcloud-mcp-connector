@@ -119,6 +119,9 @@ async def test_conditional_csv_updates_on_nextcloud(
     assert original["content"] == "club,city\r\nRuderverein,Köln\r\n"
 
     monkeypatch.setenv(ENV_FILES_UPDATE, "on")
+    # Nextcloud can reuse a cached ETag when storage_mtime has not advanced.
+    # Separate setup from the competing writes, which still run simultaneously.
+    await asyncio.sleep(1.1)
     additions = ("FC,Fürth\r\n", "TC,München\r\n")
     results = await asyncio.gather(
         *(
@@ -131,6 +134,7 @@ async def test_conditional_csv_updates_on_nextcloud(
     assert sum(isinstance(result, ToolError) for result in results) == 1, results
     final = await files_tools.read(clients, path)
     assert final["content"] in {original["content"] + line for line in additions}
+    assert final["etag"] != original["etag"]
     with pytest.raises(ConflictError):
         await files_tools.update(clients, path, "stale", original["etag"])
     assert await files_tools.read(clients, path) == final

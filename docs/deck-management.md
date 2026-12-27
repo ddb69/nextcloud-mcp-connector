@@ -39,3 +39,65 @@ remain excluded. This supports end-of-run verification without changing cards or
 
 Publish/redeploy the connector and refresh its tool schema in the MCP client before using new
 actions. Adding a color to the JSON argument of an older deployed connector does not set it.
+
+## Completion, dates and paging
+
+The registration layer validates the MCP shape. The tools check capabilities and
+administrator switches. The authenticated Deck client reads API v1.0 boards, stacks
+and cards and uses Deck's web update route for edits. Verify this contract again
+on upgrades. Field names were checked read-only on Nextcloud 35.0.0, Deck 1.19.0.
+See [CardService](https://github.com/nextcloud/deck/blob/v1.19.0/lib/Service/CardService.php)
+and [CardController](https://github.com/nextcloud/deck/blob/v1.19.0/lib/Controller/CardController.php).
+
+`deck_manage(action="update_card", board_id="2", values='{"stack_id":"11","card_id":"101","done":true}')`
+sets a UTC timestamp. Use false to reopen. Repeating the same status retains its time.
+A missing done field means unknown, prevents status filtering and blocks completion
+writes. The separate Deck done endpoint can move a card automatically. The connector
+uses the current card and the regular update endpoint, then rereads the card for
+status or deadline changes and returns Deck's object (raw done timestamp or null).
+An error after PUT can mean the server applied the change. Reread before retrying.
+This API has no atomic compare-and-swap here. Avoid concurrent edits.
+
+The stack name, completion and active-card status are independent. Deck can change done
+on crossing an automatic completion column. The connector refuses such moves.
+Use level stacks to see is_done_column if supported. A stack merely named Erledigt
+has no special meaning. Use the [separate actions](deck-examples.json) to put cards aside or restore them.
+Cards put aside may be read-only. Editing never restores them automatically.
+
+For update_card supply duedate as ISO 8601, e.g. 2027-07-14T16:30:00+02:00.
+An empty string clears it. Omission preserves it. deck_create_card accepts an
+optional initial deadline. Local timestamps and date-only values use Europe/Berlin,
+with midnight for a date. Include an explicit offset for DST gaps and folds.
+Use whole seconds because Deck may truncate fractions.
+
+deck_browse returns level, count, results and when truncated, truncated=true plus
+next_offset. Pass next_offset as offset with the same arguments. Default limit 50,
+range 1–200. Offsets refer to live results, so changes can shift pages.
+Cards include canonical card:board:stack:card ID, title, stack, URL, color, order,
+active-card selection flag, done (boolean or null), optional done_at and duedate. No descriptions
+are returned by this search. See [both selections](deck-examples.json) for active cards and cards put aside.
+Use board_id="*" for accessible active boards. It scans in board order until a
+lookahead match is found. Deck sends an entire stack collection per board.
+Errors propagate instead of silently omitting results.
+
+Set level="cards", board_id and optionally stack_id. Pass filters as a JSON
+**string** with any combination of the following keys. All conditions must match.
+
+| Goal | JSON inside filters |
+| --- | --- |
+| Open (also for a specific Erledigt stack) | `{"done":false}` |
+| Open and overdue | `{"done":false,"due":"overdue"}` |
+| Due today in Berlin | `{"due":"today"}` |
+| Due in July, inclusive start, exclusive end | `{"since":"2027-07-01","until":"2027-08-01"}` |
+| Completed and active | `{"done":true}` |
+| Open without date | `{"done":false,"due":"none"}` |
+| Has date, label ID, user UID, title or description substring (case-insensitive) | `{"due":"any","label":"7","user":"alex","text":"release"}` |
+
+Overdue compares the deadline with the current instant. It does not imply open.
+Date filters do not change the default selection of active cards.
+
+After deployment a workspace admin should refresh the existing custom MCP app's
+tool list in workspace app settings, review the changed schemas and permissions,
+then try a fresh chat with a read-only filtered query. Keep the existing endpoint
+and grants. Reconnect only for stale credentials or if refresh is unavailable
+and the schema stays stale. See [OpenAI app administration](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).

@@ -27,19 +27,25 @@ from . import CREATE_ONLY, DESTRUCTIVE, READ_ONLY, compact, graceful, mcp
 async def deck_browse(
     level: Annotated[
         Literal["boards", "stacks", "cards"],
-        Field(description="What to list; stacks and cards need a board_id"),
+        Field(description="Listing level"),
     ] = "boards",
-    board_id: Annotated[str, Field(description="Board id from level=boards, e.g. 2")] = "",
-    stack_id: Annotated[str, Field(description="Optional: only cards of this stack")] = "",
+    board_id: Annotated[str, Field(description="Board id or * for all boards (cards)")] = "",
+    stack_id: Annotated[str, Field(description="Stack id")] = "",
     limit: Annotated[
-        int, Field(ge=1, le=deck_tools.MAX_LIMIT, description="Maximum number of entries")
+        int, Field(ge=1, le=deck_tools.MAX_LIMIT, description="Page size")
     ] = deck_tools.DEFAULT_LIMIT,
-    archived: Annotated[
-        bool, Field(description="List archived cards instead of active cards")
-    ] = False,
+    archived: Annotated[bool, Field(description="Archived only")] = False,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    filters: Annotated[
+        str,
+        Field(
+            description="Cards JSON: done bool, label id/user uid/text strings, "
+            "due today|overdue|none|any, since inclusive/until exclusive ISO Berlin"
+        ),
+    ] = "{}",
     ctx: Context | None = None,
 ) -> str:
-    """List Deck boards, the stacks of a board, or its cards."""
+    """List Deck boards, stacks or cards. Full description: fetch(id='card:123') or listed id."""
     clients = deps.resolve_clients(ctx)
     return compact(
         await deck_tools.browse(
@@ -49,6 +55,8 @@ async def deck_browse(
             stack_id=stack_id or None,
             limit=limit,
             archived=archived,
+            offset=offset,
+            filters=filters,
         )
     )
 
@@ -105,12 +113,11 @@ async def deck_manage(
         str,
         Field(
             description=(
-                "JSON object: stack_id, card_id, title, description, duedate, "
-                "target_stack_id, label_id, color or expected_title. "
-                "update_card: color sets six hex digits; an empty string clears it; "
-                "omission preserves it. order: nonnegative position, 0 is top. "
-                "delete_stack: empty only, needs expected_title. set_card_colors: cards array "
-                "of 1-25 {stack_id, card_id, color} entries for this board"
+                "JSON: stack_id, card_id, title, description, target_stack_id, label_id, "
+                "order (0 top). "
+                "update_card: done boolean, duedate ISO, color hex; empty date/color clears. "
+                "delete_stack needs expected_title. "
+                "set_card_colors: cards array 1-25 {stack_id,card_id,color}."
             )
         ),
     ] = "{}",
@@ -129,6 +136,13 @@ async def deck_manage(
             message="Deck management values are not a JSON object.",
             hint='Use an object such as {"title":"Planned"}.',
         )
+    if ("done" in supplied and (action != "update_card" or type(supplied["done"]) is not bool)) or (
+        "duedate" in supplied and not isinstance(supplied["duedate"], str)
+    ):
+        raise ToolError(
+            message="Invalid Deck update.",
+            hint="Use update_card with boolean done and ISO string duedate or empty string.",
+        )
     return compact(
         await deck_tools.manage(
             deps.resolve_clients(ctx),
@@ -139,6 +153,7 @@ async def deck_manage(
             title=str(supplied.get("title") or ""),
             description=supplied.get("description"),
             duedate=supplied.get("duedate"),
+            done=supplied.get("done"),
             target_stack_id=str(supplied.get("target_stack_id") or ""),
             label_id=str(supplied.get("label_id") or ""),
             color=None if "color" not in supplied else str(supplied.get("color") or ""),

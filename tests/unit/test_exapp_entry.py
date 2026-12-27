@@ -16,7 +16,6 @@ import base64
 import json
 import logging
 import os
-import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping

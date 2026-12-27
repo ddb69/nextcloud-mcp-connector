@@ -23,4 +23,5 @@ async def test_color_is_forwarded_without_erasing_omission(
         board_id="2",
         values='{"stack_id": "11", "card_id": "101"' + extra + "}",
     )
+    assert manage.await_args is not None
     assert manage.await_args.kwargs["color"] == expected

@@ -20,6 +20,7 @@ files_search
 files_list
 files_read
 files_upload
+files_update
 calendar_list_events
 calendar_create_event
 notes_search
@@ -27,6 +28,9 @@ notes_read
 notes_create
 deck_browse
 deck_create_card
+deck_manage
+# Pydantic consumes model_config at class construction.
+model_config
 tables_browse
 tables_create_row
 talk_browse

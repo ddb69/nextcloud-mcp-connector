@@ -1,6 +1,7 @@
 """Operational Deck actions preserve card state and refuse ambiguous destructive writes."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -61,7 +62,7 @@ async def test_reorder_card_keeps_stack_and_other_card_fields(clients: NcClients
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("order", [-1, True, "1", 1.5])
-async def test_invalid_order_never_writes(clients: NcClients, order: object) -> None:
+async def test_invalid_order_never_writes(clients: NcClients, order: Any) -> None:
     with respx.mock(assert_all_called=False) as mock:
         with pytest.raises(ToolError):
             await deck.move_card(
@@ -217,3 +218,152 @@ async def test_color_batch_reports_partial_server_failure(clients: NcClients) ->
         )
     assert result["updated"] == 1
     assert result["failed"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("initial", "done", "date"),
+    [
+        (None, True, "2027-07-01T10:00"),
+        ("2026-01-01T10:00:00Z", False, ""),
+        ("2026-01-01T10:00:00Z", None, "2027-01-01T10:00"),
+    ],
+)
+async def test_verified_fields(
+    clients: NcClients, initial: str | None, done: bool | None, date: str
+) -> None:
+    card = {
+        "id": 101,
+        "stackId": 11,
+        "order": 3,
+        "archived": False,
+        "title": " Keep ",
+        "description": "body",
+        "labels": [{"id": 7}],
+        "done": initial,
+        "duedate": "2026-01-01T00:00:00Z",
+    }
+    before = dict(card)
+
+    def save(request: httpx.Request) -> httpx.Response:
+        card.update(json.loads(request.content))
+        return httpx.Response(200, json=card)
+
+    with respx.mock as mock:
+        allow_deck(mock)
+        read = mock.get(CARD).mock(side_effect=lambda request: httpx.Response(200, json=card))
+        mock.put(APP + "/cards/101").mock(side_effect=save)
+        result = await tools.manage(
+            clients, "update_card", "2", "11", "101", done=done, duedate=date
+        )
+        assert read.call_count == 2
+    for field in before.keys() - {"done", "duedate"}:
+        assert result[field] == before[field]
+    assert bool(result["done"]) == (done if done is not None else bool(initial))
+    assert result["duedate"] == (
+        ("2027-07-01T08:00:00+00:00" if "07-" in date else "2027-01-01T09:00:00+00:00")
+        if date
+        else None
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [200, 403, 500])
+async def test_refused_or_ignored_completion(clients: NcClients, code: int) -> None:
+    card = {"id": 101, "stackId": 11, "title": "Keep", "done": None, "duedate": None}
+    with respx.mock as mock:
+        allow_deck(mock)
+        mock.get(CARD).respond(200, json=card)
+        mock.put(APP + "/cards/101").respond(code, json=card)
+        with pytest.raises(ToolError):
+            await tools.manage(clients, "update_card", "2", "11", "101", done=True)
+
+
+@pytest.mark.anyio
+async def test_across_boards(clients: NcClients) -> None:
+    card = {
+        "id": 101,
+        "title": "Hello",
+        "description": "Welt",
+        "labels": [{"id": 7}],
+        "assignedUsers": [{"participant": {"uid": "alex"}, "type": 0}],
+        "done": None,
+        "duedate": "2026-06-30T22:00:00Z",
+    }
+    filters = json.dumps(
+        {
+            "user": "alex",
+            "label": "7",
+            "text": "WELT",
+            "since": "2026-07-01",
+            "until": "2026-07-02",
+            "done": False,
+        }
+    )
+    with respx.mock as mock:
+        allow_deck(mock)
+        mock.get(API + "/boards").respond(
+            200, json=[{"id": 2}, {"id": 3}, {"id": 4, "archived": True}]
+        )
+        for board in (2, 3):
+            mock.get(API + f"/boards/{board}/stacks").respond(
+                200,
+                json=[
+                    {
+                        "id": 11,
+                        "title": "Erledigt",
+                        "cards": [
+                            card,
+                            {**card, "id": 102, "done": "2024-01-01T00:00:00Z"},
+                            {**card, "id": 103, "archived": True},
+                        ],
+                    }
+                ],
+            )
+        first = await tools.browse(clients, "cards", "*", limit=1, filters=filters)
+        second = await tools.browse(
+            clients, "cards", "*", offset=first["next_offset"], filters=filters
+        )
+    assert first["results"][0]["id"] == "card:2:11:101"
+    assert second["results"][0]["id"] == "card:3:11:101"
+    assert second["count"] == 1
+    assert "next_offset" not in second
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "filters",
+    [
+        '{"done":1}',
+        '{"typo":1}',
+        '{"since":"bad"}',
+        '{"due":"none","until":"2026-01-01"}',
+        '{"since":"2026-03-29T02:30"}',
+        '{"since":"2026-10-25T02:30"}',
+    ],
+)
+async def test_filter_errors(clients: NcClients, filters: str) -> None:
+    with pytest.raises(ToolError):
+        await tools.browse(clients, "cards", "2", filters=filters)
+
+
+def test_date_filters() -> None:
+    from datetime import datetime
+
+    assert tools.Filters(due="today").predicate()(
+        {"duedate": datetime.now(deck.BERLIN).isoformat()}
+    )
+    assert tools.Filters(due="none").predicate()({"duedate": None})
+    assert tools.Filters(due="overdue").predicate()({"duedate": "2000-01-01"})
+    assert not tools.Filters(until="2027-01-01").predicate()({"duedate": "2026-12-31T23:00:00Z"})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("auto", [11, 12])
+async def test_no_move_with_completion_side_effect(clients: NcClients, auto: int) -> None:
+    with respx.mock as mock:
+        mock.get(CARD).respond(200, json={"id": 101, "stackId": 11, "done": None})
+        mock.get(STACKS).respond(200, json=[{"id": i, "isDoneColumn": i == auto} for i in [11, 12]])
+        with pytest.raises(ToolError, match="completion"):
+            await deck.move_card(clients.client, clients.creds, 2, 11, 101, target_stack_id=12)
+        assert len(mock.calls) == 2
