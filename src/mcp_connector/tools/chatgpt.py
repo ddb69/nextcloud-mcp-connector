@@ -307,18 +307,31 @@ async def _fetch_card(clients: NcClients, parts: tuple[str, ...]) -> dict[str, A
         stack = str(card.get("stackId") or stack)
     else:
         board, stack, card = await _resolve_card(clients, parts[0])
+        if "description" not in card:
+            card = await deck_client.get_card(clients.client, clients.creds, board, stack, parts[0])
+    if "description" not in card:
+        raise ToolError(
+            message="Deck omitted the card description.", hint="Check Deck access and version."
+        )
 
     identifier = str(card.get("id") or (parts[2] if len(parts) == 3 else parts[0]))
     metadata = {"kind": "card", "board": board, "stack": stack}
     if card.get("duedate"):
         metadata["duedate"] = str(card["duedate"])
 
+    # Keep server framing out of text, but preserve even literal marker examples
+    # inside Markdown as data. Ordinary descriptions are never duplicated.
+    description = str(card.get("description") or "")
+    text = marks.without_marks(description)
+    if text != description:
+        metadata["description"] = description
+
     return {
         "id": ids.encode_card(board, stack, identifier),
         # A card title is written by every board member, so it is foreign text like the
         # description beside it and runs through the same filter (review finding WR-04).
         "title": marks.without_marks(str(card.get("title") or "")),
-        "text": marks.without_marks(str(card.get("description") or "")),
+        "text": text,
         "url": deck_client.web_url(clients.creds, identifier),
         "metadata": metadata,
     }

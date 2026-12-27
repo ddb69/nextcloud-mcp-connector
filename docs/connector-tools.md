@@ -10,7 +10,13 @@ See [Deck](deck-management.md) for filters, payloads and result fields.
 - `calendar_list_events(start, end, calendar, timezone, limit)`
 - `calendar_create_event(summary, start, end, calendar, location, description, all_day, timezone)`
 - `search(query)`
-- `fetch(id)`
+- `fetch(id)` reads a Deck card directly, without search. Use `fetch(id="card:123")`
+  to locate an active card on accessible boards or pass the full ID from
+  `deck_browse` (e.g. `card:2:11:123`) for one direct card request. The result
+  includes the canonical ID, title, URL and full Markdown in `text`. If a card
+  literally quotes a connector truncation marker, use `metadata.description`
+  for the original instead. Only `text` filters those reserved markers.
+  No description length limit or pagination is applied by the connector.
 - `contacts_search(query, limit)`
 - `prepare_context(query, detail)`
 - [`deck_browse` parameters including the active-card selector](deck-examples.json)

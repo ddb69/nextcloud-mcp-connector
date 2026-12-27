@@ -45,7 +45,7 @@ async def deck_browse(
     ] = "{}",
     ctx: Context | None = None,
 ) -> str:
-    """List Deck boards, the stacks of a board, or its cards."""
+    """List Deck boards, stacks or cards. Full description: fetch(id='card:123') or listed id."""
     clients = deps.resolve_clients(ctx)
     return compact(
         await deck_tools.browse(

@@ -34,6 +34,6 @@ async def search(query: str, ctx: Context | None = None) -> SearchResults:
 @mcp.tool(annotations=READ_ONLY)
 @graceful
 async def fetch(id: str, ctx: Context | None = None) -> FetchResult:  # noqa: A002 - OpenAI contract
-    """Fetch the full content of one search result by its id."""
+    """Fetch result or Deck card:123. Markdown in metadata.description if set, else text."""
     clients = deps.resolve_clients(ctx)
     return FetchResult(**await chatgpt.fetch(clients, id))

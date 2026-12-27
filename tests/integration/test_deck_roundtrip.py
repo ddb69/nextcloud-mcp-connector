@@ -28,6 +28,7 @@ from mcp_connector.errors import ToolError
 from mcp_connector.nextcloud import NcClients, capabilities
 from mcp_connector.nextcloud.clients import deck as deck_client
 from mcp_connector.nextcloud.credentials import Credentials
+from mcp_connector.tools import chatgpt
 from mcp_connector.tools import deck as deck_tools
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -108,13 +109,18 @@ async def test_a_new_card_is_findable_under_its_canonical_id(clients: NcClients)
     board_id, stack_id = await _board_and_stack(clients)
     title = unique_title()
 
+    description = "# Grüße aus Hamburg, Straße 1\n\n- [x] **Geprüft**\n- [ ] Offen"
     created = await deck_tools.create_card(
         clients,
         board_id=str(board_id),
         stack_id=str(stack_id),
         title=title,
-        description="GrÃ¼ÃŸe aus Hamburg, StraÃŸe 1",
+        description=description,
     )
+    for identifier in (created["id"], "card:" + created["id"].rsplit(":", 1)[-1]):
+        fetched = await chatgpt.fetch(clients, identifier)
+        assert fetched["id"] == created["id"]
+        assert fetched["text"] == description
     assert created["id"] == f"card:{board_id}:{stack_id}:{created['id'].rsplit(':', 1)[-1]}"
 
     found = await deck_tools.browse(clients, level="cards", board_id=str(board_id), limit=100)
