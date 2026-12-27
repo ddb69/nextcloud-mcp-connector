@@ -116,6 +116,23 @@ def test_report(monkeypatch):
     assert smtp.send_message.call_args.args[0]["To"] == "marco@tharra.com"
 
 
+def test_manual_mail_uses_same_addresses_without_deployment_inputs():
+    message = notify.report(
+        {
+            "RESULT": "mail-test",
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_REPOSITORY": "example/connector",
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "1",
+        }
+    )
+    assert message["From"] == "noreply@tharra.com"
+    assert message["To"] == "marco@tharra.com"
+    assert "Mailversandtest" in message["Subject"]
+    assert "kein Deployment" in message.get_content()
+    assert "/actions/runs/42/attempts/1" in message.get_content()
+
+
 def test_wal_capture_must_be_self_contained(tmp_path):
     import sqlite3
     import tarfile

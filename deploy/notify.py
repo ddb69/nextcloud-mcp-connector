@@ -13,6 +13,16 @@ def report(env):
     msg = EmailMessage()
     msg["From"] = "noreply@tharra.com"
     msg["To"] = "marco@tharra.com"
+    if env["RESULT"] == "mail-test":
+        msg["Subject"] = "Nextcloud MCP Connector - Mailversandtest"
+        stamp = datetime.now(ZoneInfo("Europe/Berlin"))
+        msg.set_content(
+            f"Hallo Marco,\n\ndiese Testmail wurde über GitHub Actions versendet.\n"
+            f"Es wurde kein Deployment ausgelöst.\n\n{stamp:%d.%m.%Y %H:%M:%S %Z}\n"
+            f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/"
+            f"{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}"
+        )
+        return msg
     msg["Subject"] = f"Nextcloud MCP Connector - Deployment {env['RESULT']}"
     outcome = {
         "rolled_back": "Rollback erfolgreich und geprüft",

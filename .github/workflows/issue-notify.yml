@@ -8,12 +8,19 @@ on:
   issues:
     types: [opened, reopened]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Zustellungstest
+        type: choice
+        default: ntfy
+        options: [ntfy, mail]
 
 permissions:
   contents: read
 
 jobs:
   notify:
+    if: github.event_name == 'issues' || inputs.channel != 'mail'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -44,3 +51,19 @@ jobs:
             -H "Tags: speech_balloon" \
             -d "${BODY}" \
             "https://ntfy.sh/${NTFY_TOPIC}"
+
+  mail-test:
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'mail' && github.repository == 'ddb69/nextcloud-mcp-connector'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+      - name: Send one test message via the deployment mail transport
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          RESULT: mail-test
+        run: python3 -I deploy/notify.py
