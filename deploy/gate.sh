@@ -5,4 +5,4 @@ IFS= read -r -t 10 -n 73 digest
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
 IFS= read -r -t 10 -n 2049 token
 [[ -n "$token" && ${#token} -lt 2048 ]]
-printf '%s\n%s\n' "$digest" "$token" | sudo -n -u ouroboros /usr/bin/python3 -I /opt/nc-mcp/activate.py
+printf '%s\n%s\n' "$digest" "$token" | /usr/bin/python3 -I /home/ouroboros/.local/lib/nc-mcp/activate.py

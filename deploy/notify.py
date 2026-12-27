@@ -11,10 +11,8 @@ from zoneinfo import ZoneInfo
 
 def report(env):
     msg = EmailMessage()
-    msg["From"] = env["MAIL_FROM"]
-    msg["To"] = env["MAIL_TO"]
-    if not env["MAIL_FROM"] or not env["MAIL_TO"]:
-        raise ValueError("missing mail settings")
+    msg["From"] = "noreply@tharra.com"
+    msg["To"] = "marco@tharra.com"
     msg["Subject"] = f"Nextcloud MCP Connector - Deployment {env['RESULT']}"
     outcome = {
         "rolled_back": "Rollback erfolgreich und geprüft",
@@ -31,12 +29,18 @@ def report(env):
     return msg
 
 
+def deliver(env):
+    if not env.get("MAIL_USERNAME") or not env.get("MAIL_PASSWORD"):
+        raise ValueError("Missing SMTP credentials")
+    message = report(env)
+    with smtplib.SMTP("mail.tharra.com", 587, timeout=20) as smtp:
+        smtp.starttls(context=ssl.create_default_context())
+        smtp.login(env["MAIL_USERNAME"], env["MAIL_PASSWORD"])
+        smtp.send_message(message)
+
+
 if __name__ == "__main__":
     try:
-        message = report(os.environ)
-        with smtplib.SMTP("mail.tharra.com", 587, timeout=20) as smtp:
-            smtp.starttls(context=ssl.create_default_context())
-            smtp.login(os.environ["MAIL_USERNAME"], os.environ["MAIL_PASSWORD"])
-            smtp.send_message(message)
+        deliver(os.environ)
     except Exception:
         sys.exit("::error::Deployment mail failed. Check mail settings.")

@@ -1,4 +1,4 @@
-"""Root-owned helper invoked as the owner of the rootless AppAPI daemon."""
+"""Connector helper for the existing rootless AppAPI daemon owner."""
 
 import base64
 import hashlib
@@ -15,7 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-ROOT = Path("/opt/nc-mcp")
+ROOT = Path("/home/ouroboros/.local/lib/nc-mcp")
 DATA = Path("/home/ouroboros/.local/state/nc-mcp")
 RUNTIME = Path("/run/user/1004")
 NAME = "nc_app_mcp_connector"

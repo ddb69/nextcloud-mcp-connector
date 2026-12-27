@@ -80,11 +80,9 @@ async def test_probe():
         await probe.verify(client)
 
 
-def test_report():
+def test_report(monkeypatch):
     env = dict.fromkeys(
         [
-            "MAIL_FROM",
-            "MAIL_TO",
             "GITHUB_SHA",
             "GITHUB_SERVER_URL",
             "GITHUB_REPOSITORY",
@@ -98,6 +96,24 @@ def test_report():
     msg = notify.report(env)
     assert "Rollback fehlgeschlagen" in msg.get_content()
     assert "hidden" not in msg.as_string()
+    assert msg["From"] == "noreply@tharra.com"
+    assert msg["To"] == "marco@tharra.com"
+    from unittest.mock import ANY, MagicMock
+
+    factory = MagicMock()
+    monkeypatch.setattr(notify.smtplib, "SMTP", factory)
+    with pytest.raises(ValueError, match="credentials"):
+        notify.deliver(env)
+    factory.assert_not_called()
+    notify.deliver({**env, "MAIL_USERNAME": "sender"})
+    factory.assert_called_once_with("mail.tharra.com", 587, timeout=20)
+    smtp = factory.return_value.__enter__.return_value
+    assert smtp.method_calls == [
+        call.starttls(context=ANY),
+        call.login("sender", "hidden"),
+        call.send_message(ANY),
+    ]
+    assert smtp.send_message.call_args.args[0]["To"] == "marco@tharra.com"
 
 
 def test_wal_capture_must_be_self_contained(tmp_path):

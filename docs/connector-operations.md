@@ -30,14 +30,15 @@ release. Resolve new manual edits in review. Do not patch live containers.
    endpoint only after checking current rules. Require the four GitHub Actions
    checks, current base, PR and resolved conversations. Zero additional approvals
    for solo work. No force pushes, deletion or admin bypass. Keep the existing PR.
-2. Check the restricted login's effective sshd policy, trusted authorized key
-   locations, absence of alternate login paths and existing privileges. From a
-   reviewed root-owned checkout, run `bash deploy/install.sh /secure/path/key.pub`
-   as administrator. This only installs the locked account, root-owned forced key,
-   gate and helpers. sudo permits one exact no-argument invocation as the existing
-   daemon owner. No root Docker socket, group grant, sshd edit or system restart.
-   Recheck with `sudo -l -U nc-mcp-deploy` and an independent admin session. Only
-   install reviewed helper updates while both gates are off.
+2. As the existing rootless user ouroboros, verify sshd honors authorized_keys
+   restrictions. Run `bash deploy/install.sh /secure/path/key.pub` from the reviewed
+   checkout with the dedicated connector public key. Keep the existing SSH session
+   open. The installer preserves other keys, refuses conflicting grants and adds
+   only a restricted forced command. No extra account, sudo grant or Docker group.
+   Test that this key rejects shells, forwarding, recovery and other commands.
+   The restriction applies to this key. Other unrestricted sessions of the same
+   account remain trusted and can change user-owned files. Install updates only
+   while both gates are off.
 3. As the daemon owner, provision a one-line JSON file named probe.json under
    ~/.local/state/nc-mcp with mode 0600. Set url to the existing public MCP endpoint
    and authorization to a complete Basic header for a dedicated limited Nextcloud
@@ -45,7 +46,7 @@ release. Resolve new manual edits in review. Do not patch live containers.
    the personal interactive profile in unattended deployment. No OAuth refresh
    token is required. Rotate the app password under explicit approval, retest
    before revocation and stop on authentication failure.
-4. As that owner, run `/usr/bin/python3 -I /opt/nc-mcp/activate.py baseline`.
+4. As that owner, run `/usr/bin/python3 -I /home/ouroboros/.local/lib/nc-mcp/activate.py baseline`.
    No service stop. The helper saves the image, original inspect data, certificates
    and volume in a private staging directory, compares two volume captures, verifies
    checksums and SQLite integrity on both isolated copies, rejects extra WAL or journal files and promotes the completed backup. Run in a quiet window. Equality
@@ -61,10 +62,10 @@ release. Resolve new manual edits in review. Do not patch live containers.
 
 ## Actions settings
 
-Use repository secrets SSH_HOST, SSH_PORT, SSH_USER (nc-mcp-deploy), SSH_PRIVATE_KEY
+Use repository secrets SSH_HOST, SSH_PORT, SSH_USER (ouroboros), SSH_PRIVATE_KEY
 (dedicated), SSH_KNOWN_HOSTS (independently verified pin), MAIL_USERNAME and
-MAIL_PASSWORD. Set repository variables MAIL_FROM and MAIL_TO to approved Hydra
-addresses. SMTP submission uses mail.tharra.com port 587 and verified STARTTLS.
+MAIL_PASSWORD. As in Hydra, send from noreply@tharra.com to marco@tharra.com.
+Use the two existing mail secrets in this repository. SMTP submission uses mail.tharra.com port 587 and verified STARTTLS.
 Notification failure fails a separate job and cannot trigger rollback.
 The GHCR package must grant this repository Actions access. Publishing needs package
 write. Pulling uses a short-lived read-only job token via SSH stdin and a temporary
@@ -73,8 +74,8 @@ deployment key alone must not grant registry access. Limit package writers and
 review workflow changes. Any existing digest of the fixed package could be selected
 by a caller with key and package access.
 
-Only after separate approval create the root-owned marker with
-`install -m 0600 /dev/null /opt/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
+Only after separate approval create the service owner’s marker with
+`install -m 0600 /dev/null /home/ouroboros/.local/lib/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
 `enabled`. Only a protected main push with passing checks publishes. The activation
 job serializes updates and rejects stale revisions. The host also locks. The job
 summary binds commit to immutable digest. No tags or store releases are triggered.
@@ -93,17 +94,17 @@ state.json file advances atomically on success. A failed rollback or lost SSH
 result requires independent verification. Retained stopped containers include
 secrets. Review retention and disk space manually, never globally prune.
 
-For independent recovery, disable CONNECTOR_DEPLOY, have the administrator move
-/opt/nc-mcp/enabled outside that path, confirm no active release and log in over
+For independent recovery, disable CONNECTOR_DEPLOY, as the daemon owner move
+/home/ouroboros/.local/lib/nc-mcp/enabled outside that path, confirm no active release and log in over
 SSH as the rootless daemon owner. Inspect state.json locally. Run **one** command.
 
 ```bash
 # Last recorded good container after interruption or failed rollback
-/usr/bin/python3 -I /opt/nc-mcp/activate.py recover
+/usr/bin/python3 -I /home/ouroboros/.local/lib/nc-mcp/activate.py recover
 # Prior release after a successful but defective deployment
-/usr/bin/python3 -I /opt/nc-mcp/activate.py previous
+/usr/bin/python3 -I /home/ouroboros/.local/lib/nc-mcp/activate.py previous
 # Total loss only, with verified private baseline on a replacement daemon
-/usr/bin/python3 -I /opt/nc-mcp/activate.py rebuild
+/usr/bin/python3 -I /home/ouroboros/.local/lib/nc-mcp/activate.py rebuild
 ```
 
 Rebuild refuses existing service names or volumes. Never remove live storage to
