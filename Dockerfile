@@ -43,7 +43,7 @@ FROM python:3.13-slim AS runtime
 # Provenance in the image itself, so a later security response does not have to guess
 # where this thing came from (T-02-26). A cosign signature belongs to the store
 # submission in phase 5.
-LABEL org.opencontainers.image.source="https://github.com/street1983nk/nextcloud-mcp-connector" \
+LABEL org.opencontainers.image.source="https://github.com/ddb69/nextcloud-mcp-connector" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.title="MCP Connector"
 
