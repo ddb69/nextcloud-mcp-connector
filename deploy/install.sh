@@ -24,8 +24,33 @@ install -d -m 0700 "$base" "$state"
 exec 8>"$state/deploy.lock"
 flock -n 8
 [[ ! -e "$base/enabled" ]]
-install -m 0500 deploy/gate.sh "$base/"
-install -m 0400 deploy/activate.py deploy/probe.py "$base/"
+# Maintenance only. Validate the entire candidate before replacing any file.
+# Both locks stay held and the operator marker stays absent throughout.
+stage=$(mktemp -d "$base/.install.XXXXXXXX")
+trap 'rm -f "$stage/gate.sh" "$stage/activate.py" "$stage/probe.py"; rmdir "$stage"' EXIT
+install -m 0500 deploy/gate.sh "$stage/"
+install -m 0400 deploy/activate.py deploy/probe.py "$stage/"
+bash -n "$stage/gate.sh"
+/usr/bin/python3 -I - "$stage/activate.py" "$stage/probe.py" <<'PY'
+import sys
+from pathlib import Path
+
+for source in sys.argv[1:]:
+    compile(Path(source).read_bytes(), source, "exec")
+PY
+backup=$(mktemp -d "$state/helper.XXXXXXXX")
+for file in activate.py probe.py gate.sh; do
+    cmp "deploy/$file" "$stage/$file"
+    [[ ! -L "$base/$file" ]]
+    if [[ -e "$base/$file" ]]; then
+        cp -p "$base/$file" "$backup/"
+    fi
+done
+[[ ! -e "$base/enabled" ]]
+for file in activate.py probe.py gate.sh; do
+    mv -T "$stage/$file" "$base/$file"
+done
+printf 'Previous helper files: %s\n' "$backup"
 if (( ! matches )); then
     printf '\n%s\n' "$entry" >> "$keys"
 fi

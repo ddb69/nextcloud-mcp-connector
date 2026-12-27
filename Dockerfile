@@ -128,3 +128,13 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 CMD ["/he
 # entrypoint.sh, not start.sh: two guards run first, then the verbatim upstream script is
 # exec'd with the same argument it always got (WR-02, WR-04).
 ENTRYPOINT ["/entrypoint.sh", "nc-mcp-exapp"]
+
+# Managed upgrades target an already registered ExApp. Keep Docker Config.Env
+# identical to the audited host contract, including on the first upgrade.
+FROM runtime AS managed
+USER root
+RUN touch /require-admin-config
+USER 10001:10001
+
+# AppAPI bootstrap needs lifecycle routes before it authorizes configuration reads.
+FROM runtime AS bootstrap

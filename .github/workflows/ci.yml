@@ -75,7 +75,7 @@ jobs:
 
       - name: Rehearse AppAPI container recovery on the disposable runner
         run: |
-          docker buildx build --platform linux/amd64 --load -t connector-check:local .
+          docker buildx build --platform linux/amd64 --target managed --load -t connector-check:local .
           python3 -m deploy.rehearse
 
   exapp:
@@ -215,6 +215,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      pull-requests: read
       id-token: write
     outputs:
       result: ${{ steps.ssh.outputs.result }}
@@ -223,8 +224,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Verify the merged PR before building the production image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            python3 -I deploy/check_merge.py
       - name: Build private image locally
-        run: docker buildx build --platform linux/amd64 --load --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "connector:$GITHUB_SHA" .
+        run: docker buildx build --platform linux/amd64 --target managed --load --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "connector:$GITHUB_SHA" .
+      - name: Check startup mode without network or credentials
+        run: |
+          docker run --rm --network none --entrypoint /entrypoint.sh "connector:$GITHUB_SHA" \
+            sh -ec 'test "$NC_MCP_REQUIRE_ADMIN_CONFIG" = 1'
       - name: Transfer verified image
         id: ssh
         env:

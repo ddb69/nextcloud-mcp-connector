@@ -5,7 +5,28 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from deploy import activate, notify, probe
+from deploy import activate, check_merge, notify, probe
+
+
+def test_only_the_exact_merge_into_this_repository_can_ship():
+    sha = "a" * 40
+    base = {"ref": "main", "repo": {"full_name": activate.REPO}}
+    merged = {
+        "base": base,
+        "state": "closed",
+        "merged_at": "2026-12-27T00:00:00Z",
+        "merge_commit_sha": sha,
+    }
+    assert check_merge.merged_into_main([merged], sha, activate.REPO)
+    assert not check_merge.merged_into_main([], sha, activate.REPO)
+    for change in (
+        {"state": "open"},
+        {"merged_at": None},
+        {"merge_commit_sha": "b" * 40},
+        {"base": {**base, "ref": "development"}},
+        {"base": {**base, "repo": {"full_name": "other/repo"}}},
+    ):
+        assert not check_merge.merged_into_main([{**merged, **change}], sha, activate.REPO)
 
 
 @pytest.mark.parametrize(

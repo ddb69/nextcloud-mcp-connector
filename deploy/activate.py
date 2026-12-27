@@ -20,7 +20,6 @@ RUNTIME = Path("/run/user/1004")
 NAME = "nc_app_mcp_connector"
 VOLUME = NAME + "_data"
 CERTS = ("/certs/frp", "/usr/local/share/ca-certificates")
-REQUIRE_ADMIN_CONFIG = "NC_MCP_REQUIRE_ADMIN_CONFIG"
 APP_KEYS = {
     "AA_VERSION",
     "APP_DISPLAY_NAME",
@@ -176,14 +175,10 @@ def environment(obj):
         and not host["SecurityOpt"]
     )
     values = dict(e.split("=", 1) for e in cfg["Env"])
-    keys = APP_KEYS
-    if REQUIRE_ADMIN_CONFIG in values:
-        check(values[REQUIRE_ADMIN_CONFIG] == "1")
-        keys = keys | {REQUIRE_ADMIN_CONFIG}
-    check(set(values) == keys | {"LANG", "GPG_KEY", "PATH", "PYTHON_VERSION", "PYTHON_SHA256"})
+    check(set(values) == APP_KEYS | {"LANG", "GPG_KEY", "PATH", "PYTHON_VERSION", "PYTHON_SHA256"})
     check(values["APP_ID"] == "mcp_connector" and values["APP_PERSISTENT_STORAGE"] == "/" + VOLUME)
     check(all("\n" not in v and "\r" not in v for v in values.values()))
-    return {key: values[key] for key in sorted(keys)}
+    return {key: values[key] for key in sorted(APP_KEYS)}
 
 
 def snapshot(obj):
@@ -202,10 +197,8 @@ def inject(cid, path, content):
     docker("cp", "-a", "-", cid + ":" + str(Path(path).parent), data=content)
 
 
-def prepare(image, source, certs, *, upgrade=False):
+def prepare(image, source, certs):
     values = environment(source)
-    if upgrade:
-        values[REQUIRE_ADMIN_CONFIG] = "1"
     docker("volume", "inspect", VOLUME)
     with tempfile.TemporaryDirectory(dir=RUNTIME) as folder:
         env = Path(folder) / "app.env"
@@ -437,7 +430,7 @@ def deploy(state, mode="activate"):
     source = inspect(NAME)
     check(snapshot(source) == old)
     certs = {path: capture(old["id"], path) for path in CERTS}
-    new = prepare(image, source, certs, upgrade=True)
+    new = prepare(image, source, certs)
     check(new["image"] == image)
     check((ROOT / "enabled").is_file())
     check(snapshot(inspect(NAME)) == old)

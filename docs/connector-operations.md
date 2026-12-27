@@ -16,15 +16,14 @@ then code defaults apply to unset keys. A lost read can also change Deck deletio
 file updates, Talk sending (default on), audit logging, OAuth policy and public URL.
 No permission is copied from a previous process or hardcoded into the image.
 
-1. Before merging, obtain rollout approval. Disable both delivery gates and
-   follow the inventory, backup and locking procedure below. Verify registration
-   is enabled and the authenticated config read returns HTTP 200, successful OCS
-   metadata and the intended switches. Never dump credentials or response bodies.
-2. Install the reviewed helper with `deploy/install.sh` and the existing restricted
-   public key before allowing delivery. Image delivery alone leaves the old host
-   helper in place. Re-enable the gates only with approval. Every managed upgrade
-   adds and verifies `NC_MCP_REQUIRE_ADMIN_CONFIG=1`. Rebuilds restore the backed-up
-   environment exactly. A rollback to a legacy container also restores legacy behavior.
+1. Use the managed image for upgrades of an enabled registration. The CI image
+   rehearsal and production build both select `--target managed`. A root-owned
+   marker in that image makes the entrypoint set `NC_MCP_REQUIRE_ADMIN_CONFIG=1`
+   on each start. The default build remains suitable for fresh registration.
+2. Migration from 5c25088 requires only the authorized merge after green checks.
+   Keep the installed helper, environment allowlist, state, volume and both
+   switches unchanged. No new secret, service unit or host installation is needed.
+   Restoring a legacy image also restores its original startup behavior.
 3. Check startup logs for `AppAPI policy required=True` and the expected effective
    switches. A transport error, unsuccessful HTTP or OCS response or unreadable
    payload delays serving. Retries wait 1, 2, 4, 8, 16, then 30 seconds repeatedly.
@@ -42,6 +41,48 @@ No permission is copied from a previous process or hardcoded into the image.
    CI runs `tests/compat/admin_restart.py` in isolated containers with simulated
    AppAPI and Deck peers, including a failed first read, restart, recreation,
    completion readback and explicit denial. Never use an existing card as a probe.
+
+## One approval for routine delivery
+
+The owner's merge into protected main authorizes delivery. Leave both operational
+switches on. No GitHub Environment, workflow dispatch, tag or second approval is
+part of this path. On 2026-12-27 the repository listed zero Environments and the
+four required checks below. The previous main run successfully deployed 5c25088.
+
+| Control | Normal setting | When to stop |
+| --- | --- | --- |
+| Repository variable `CONNECTOR_DEPLOY` | `enabled` | Disable to suppress new deployment and notification jobs during maintenance. This cannot cancel a running transfer. |
+| Host file `~/.local/lib/nc-mcp/enabled` | Present, mode 0600 | Remove from that path for independent emergency shutdown of delivery, helper maintenance or manual recovery. The helper checks before transfer and again before switching. |
+
+A PR runs unit, image, exapp and integration without deployment. A protected main
+push runs them again. Only when all pass does the serialized job check GitHub for
+a merged PR targeting this repository's main with the exact push SHA. Missing or
+unreadable evidence stops delivery. The job builds the managed image and checks
+its startup mode before transfer. Both ends check the current main SHA. The host
+takes its exclusive lock, verifies the signed transfer, checks the current service,
+prepares the candidate and promotes it. Failures before cutover leave the service
+alone. A failed switch, health check, authenticated probe or state save triggers
+rollback and another health check. Notification runs separately.
+
+## Exceptional host helper maintenance
+
+Application changes belong in the image. Keep the restricted SSH command limited
+to image operations. Never execute a helper supplied by a workflow on the host.
+Only changes to the installed gate, activation code, probe or their contract need
+a coordinated maintenance window.
+
+1. Pause the repository switch, wait for any active deployment and disable the
+   host marker. Confirm the lock is free. Do not interrupt a switch in progress.
+2. From the approved revision verify the candidate files and their compatibility
+   with the current and previous image and state. Use the installer below with the
+   existing restricted public key. It holds both locks, stages and checks the files,
+   saves the prior set under the private state directory and renames each file
+   atomically. The set as a whole is not atomic. Keep delivery disabled on interruption.
+3. Compare installed checksums with the reviewed files, verify the forced command
+   and test the probe. On failure reinstall the previous reviewed set under the
+   same locks and compare it with the saved copy. Keep gates closed until verified.
+4. Restore the host marker first, then the repository switch. Reopening switches
+   does not replay skipped pushes. Resume with the next approved merge.
 
 ## Audited topology
 
@@ -80,8 +121,8 @@ release. Resolve new manual edits in review. Do not patch live containers.
    only a restricted forced command. No extra account, sudo grant or Docker group.
    Test that this key rejects shells, forwarding, recovery and other commands.
    The restriction applies to this key. Other unrestricted sessions of the same
-   account remain trusted and can change user-owned files. Install updates only
-   while both gates are off.
+   account remain trusted and can change user-owned files. Install host helper updates only
+   while both gates are off. Routine image updates keep both on.
 3. As the daemon owner, provision a one-line JSON file named probe.json under
    ~/.local/state/nc-mcp with mode 0600. Set url to the existing public MCP endpoint
    and authorization to a complete Basic header for a dedicated limited Nextcloud
@@ -126,15 +167,14 @@ commit, then checks the tar file (512 MiB maximum), loads it privately, verifies
 the labels and checks main again before promotion. Signature or network errors
 stop delivery before cutover. No public transparency service is involved.
 
-For the initial PR rehearsal only, verify accepts a manually dispatched release.yml
+The historical verify path accepted a manually dispatched release.yml
 on feature/deck-safe-deploy at the exact SHA in the service owner's verify-commit
-file beside gate.sh. It requires the production marker to be absent, loads the
-image without starting it and checks the existing container. Remove the pin
-afterwards. The temporary test workflow is not part of the final release.
+file beside gate.sh. That temporary workflow is retired. Keep the pin absent.
+The disposable image job now exercises promotion and recovery without host access.
 Only ci.yml on a main push can authorize activate. Rollback uses retained local
 images and does not depend on GitHub connectivity.
 
-Only after separate approval create the service owner’s marker with
+At first installation only, after activation approval, create the service owner’s marker with
 `install -m 0600 /dev/null /home/ouroboros/.local/lib/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
 `enabled`. Only a protected main push with passing checks transfers the image. The activation
 job serializes updates and rejects stale revisions. The host also locks. The job

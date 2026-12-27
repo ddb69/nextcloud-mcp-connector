@@ -13,6 +13,7 @@ from mcp_connector.nextcloud import NcClients
 from mcp_connector.nextcloud.credentials import Credentials
 from mcp_connector.tools import deck
 
+assert os.environ["NC_MCP_REQUIRE_ADMIN_CONFIG"] == "1"
 policy = os.environ["TEST_POLICY"]
 base = "http://nc.test"
 card = {"id": 101, "stackId": 11, "title": "Fixture", "archived": False, "done": None}
