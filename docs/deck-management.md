@@ -8,7 +8,7 @@ In an ExApp the saved administrator setting `deck_manage` wins over the environm
 A listed tool does not prove that its switch is on. Check the effective startup
 switches and the [managed upgrade procedure](connector-operations.md#required-appapi-configuration-on-managed-upgrades).
 Verify completion on a disposable test card by reading its `done` timestamp back.
-Its stack and archive state must remain unchanged.
+Only the completion state should change. The card must stay in the same stack.
 
 Use `deck_browse` to obtain actual board, stack and card IDs. The examples use placeholder IDs.
 The `values` argument is a JSON-encoded object.
