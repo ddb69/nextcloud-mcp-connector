@@ -1,5 +1,48 @@
 # Release and recovery of the AppAPI connector
 
+## Required AppAPI configuration on managed upgrades
+
+On 2026-12-27 the same container (revision `5c25088`) loaded the administrative
+switches at 08:28 UTC. After the host reboot it logged a configuration transport
+error at 10:48 UTC. Its one startup read returned an empty overlay and the server
+remained healthy with defaults. The container supplied only `NC_MCP_PUBLIC_URL`
+among connector variables. A later authenticated read returned HTTP 200 and
+confirmed the stored Deck opt-in. The log cannot distinguish DNS, TLS, timeout
+or upstream availability. The deployed helper matched the repository revision.
+Tool discovery and read probes alone did not detect the lost policy.
+
+AppAPI remains authoritative. Valid stored values override deployment settings,
+then code defaults apply to unset keys. A lost read can also change Deck deletion,
+file updates, Talk sending (default on), audit logging, OAuth policy and public URL.
+No permission is copied from a previous process or hardcoded into the image.
+
+1. Before merging, obtain rollout approval. Disable both delivery gates and
+   follow the inventory, backup and locking procedure below. Verify registration
+   is enabled and the authenticated config read returns HTTP 200, successful OCS
+   metadata and the intended switches. Never dump credentials or response bodies.
+2. Install the reviewed helper with `deploy/install.sh` and the existing restricted
+   public key before allowing delivery. Image delivery alone leaves the old host
+   helper in place. Re-enable the gates only with approval. Every managed upgrade
+   adds and verifies `NC_MCP_REQUIRE_ADMIN_CONFIG=1`. Rebuilds restore the backed-up
+   environment exactly. A rollback to a legacy container also restores legacy behavior.
+3. Check startup logs for `AppAPI policy required=True` and the expected effective
+   switches. A transport error, unsuccessful HTTP or OCS response or unreadable
+   payload delays serving. Retries wait 1, 2, 4, 8, 16, then 30 seconds repeatedly.
+   No socket opens with fallback permissions. Persistent failures keep the service
+   unavailable and the existing promotion deadline triggers rollback during delivery.
+   Check routing, certificates, registration and credentials on repeated failures.
+4. Use this mode only on previously enabled installations. Initial AppAPI registration
+   needs lifecycle endpoints before configuration reads are authorized (401).
+   For an AppAPI-managed reinstall use the bootstrap workflow first, then reconcile
+   the runtime and restore the managed upgrade contract. Avoid overlapping enable
+   cycles. Restart the managed container under the normal approval process after
+   changing settings. A separate Compose or systemd deployment must persist the same
+   flag in its own service definition after bootstrap.
+5. Verify health, authenticated reads and switch diagnostics after recreation.
+   CI runs `tests/compat/admin_restart.py` in isolated containers with simulated
+   AppAPI and Deck peers, including a failed first read, restart, recreation,
+   completion readback and explicit denial. Never use an existing card as a probe.
+
 ## Audited topology
 
 The ExApp runs as UID 10001 in the rootless Docker daemon of the service account

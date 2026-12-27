@@ -71,7 +71,8 @@ for key in ("record","auth"):
         old = app.snapshot(source)
         folder = root / "baseline"
         certs = {p: (folder / (Path(p).name + ".tar")).read_bytes() for p in app.CERTS}
-        new = app.prepare("fixture:new", source, certs)
+        new = app.prepare("fixture:new", source, certs, upgrade=True)
+        check(app.environment(app.inspect(new["id"]))[app.REQUIRE_ADMIN_CONFIG] == "1")
         (root / "transaction.json").write_text(json.dumps([old["id"], new["id"]]))
         real_health = app.healthy
 
@@ -104,5 +105,31 @@ if __name__ == "__main__":
     app.check(
         os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
     )
+    fixture = Path("tests/compat/admin_restart.py").read_text()
+    for policy in ("on", "on", "off"):
+        cid = (
+            app.docker(
+                "create",
+                "--network",
+                "none",
+                "--entrypoint",
+                "python",
+                "-e",
+                app.REQUIRE_ADMIN_CONFIG + "=1",
+                "-e",
+                "TEST_POLICY=" + policy,
+                "connector-check:local",
+                "-c",
+                fixture,
+            )
+            .decode()
+            .strip()
+        )
+        try:
+            for _ in range(2):
+                result = app.docker("start", "-a", cid)
+                app.check(("Deck fixture passed " + policy).encode() in result)
+        finally:
+            app.docker("rm", cid)
     with tempfile.TemporaryDirectory() as work:
         exercise(Path(work))

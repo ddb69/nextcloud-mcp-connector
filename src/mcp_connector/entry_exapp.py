@@ -333,7 +333,14 @@ def _startup_client() -> httpx.AsyncClient:
 async def _admin_values(env: Mapping[str, str]) -> config_values.AdminValues:
     """The admin values of this installation, over a client that dies with this loop."""
     async with _startup_client() as client:
-        return await config_values.admin_values(env=env, client=client)
+        delay = 1
+        while True:
+            try:
+                return await config_values.admin_values(env=env, client=client)
+            except config_values.AdminConfigUnavailable as error:
+                logger.warning("AppAPI policy unavailable (%s), startup waiting %ds", error, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
 
 
 async def _audit_startup(env: Mapping[str, str]) -> None:
@@ -423,8 +430,7 @@ def _resolved_env() -> tuple[dict[str, str], frozenset[str]]:
     and it is not hidden anywhere.
 
     Nothing is read outside the ExApp mode: without the AppAPI variables there is no channel
-    to read over. A failure of the read is an empty overlay, so the deploy environment of an
-    existing installation keeps working exactly as it did (T-05-20).
+    to read over. Bootstrap mode keeps the deploy environment on failure (T-05-20).
 
     One key of the result travels further than this mapping, and :func:`main` says why: the
     switch of TALK-04 is read by a tool, and a tool never sees this mapping.
@@ -434,6 +440,17 @@ def _resolved_env() -> tuple[dict[str, str], frozenset[str]]:
         return env, frozenset()
 
     overlay, refused = asyncio.run(_admin_values(env))
+    resolved = {**env, **overlay}
+    logger.info(
+        "AppAPI policy required=%s, effective switches: deck_manage=%s deck_delete=%s "
+        "files_update=%s talk_send=%s audit_log=%s",
+        env.get(config_values.REQUIRE_ADMIN_CONFIG) == "1",
+        config.deck_manage_enabled(resolved),
+        config.deck_delete_enabled(resolved),
+        config.files_update_enabled(resolved),
+        config.talk_send_enabled(resolved),
+        config.audit_log_enabled(resolved),
+    )
     if overlay:
         # The names of the keys, never their values: they arrived over HTTP and one of them is
         # a list of client addresses (T-05-21). An administrator needs to see which source won.
@@ -442,7 +459,7 @@ def _resolved_env() -> tuple[dict[str, str], frozenset[str]]:
             "deploy environment: %s",
             ", ".join(sorted(overlay)),
         )
-    return {**env, **overlay}, refused
+    return resolved, refused
 
 
 def main() -> None:
