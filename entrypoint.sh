@@ -70,4 +70,8 @@ if [ -n "${HP_SHARED_KEY:-}" ]; then
     export NC_MCP_DISABLE_DNS_REBINDING_PROTECTION=1
 fi
 
+if [ -f /require-admin-config ]; then
+    export NC_MCP_REQUIRE_ADMIN_CONFIG=1
+fi
+
 exec /start.sh "$@"

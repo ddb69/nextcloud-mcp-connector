@@ -1046,6 +1046,7 @@ def deployed(
     # unset state through monkeypatch so one start cannot leak into the next test.
     for name in (
         config.ENV_TALK_SEND,
+        config.ENV_FILES_UPDATE,
         config.ENV_DECK_MANAGE,
         config.ENV_DECK_DELETE,
     ):
@@ -1519,6 +1520,60 @@ def test_a_stored_talk_switch_of_on_reaches_the_process_environment(
 
     assert os.environ[config.ENV_TALK_SEND] == config_values.SWITCH_ON
     assert config.talk_send_enabled() is True
+
+
+@pytest.mark.parametrize(("stored", "enabled"), [(" YES ", True), ("0", False)])
+def test_managed_restart_waits_for_admin_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    admin_config: AdminConfig,
+    caplog: pytest.LogCaptureFixture,
+    stored: str,
+    enabled: bool,
+) -> None:
+    delays: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    admin_config.route.mock(
+        side_effect=[
+            httpx.ConnectError("private-detail"),
+            httpx.Response(503),
+            httpx.Response(401),
+            httpx.Response(200, json={"ocs": {"meta": {"status": "failure"}, "data": []}}),
+            httpx.Response(
+                200,
+                json=ocs(
+                    {
+                        "deck_manage": stored,
+                        "deck_delete": "0",
+                        "talk_send": "off",
+                        "files_update": "1",
+                        "audit_log": "0",
+                    }
+                ),
+            ),
+        ]
+    )
+    with caplog.at_level("INFO", logger="mcp_connector.entry_exapp"):
+        start(
+            monkeypatch,
+            tmp_path,
+            env={
+                "NC_MCP_REQUIRE_ADMIN_CONFIG": "1",
+                config.ENV_DECK_MANAGE: "off" if enabled else "on",
+            },
+        )
+    assert admin_config.route.call_count == 5
+    assert [delay for delay in delays if delay] == [1, 2, 4, 8]
+    assert config.deck_manage_enabled() is enabled
+    assert not config.deck_delete_enabled()
+    assert not config.talk_send_enabled()
+    assert config.files_update_enabled()
+    assert f"deck_manage={enabled}" in caplog.text
+    assert "private-detail" not in caplog.text
 
 
 def test_stored_deck_switches_reach_the_runtime_tools(

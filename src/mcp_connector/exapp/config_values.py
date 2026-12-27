@@ -29,6 +29,10 @@ Three facts carry this module, and each of them is measured rather than assumed:
   case spelling is what the write side takes and what a later version may answer with, so
   both are accepted.
 
+Managed upgrades set NC_MCP_REQUIRE_ADMIN_CONFIG=1. In that mode the startup
+caller waits for a successful OCS result before building any policy or opening
+the MCP socket. The fallback below applies to bootstrap and unmanaged installs.
+
 **Why this module fails soft while the data key path fails hard.** An invented data key
 looks like it works and silently makes every stored authorization unreadable, so
 ``crypto._read_key`` raises on every failure. A missing admin value means one thing only:
@@ -187,14 +191,20 @@ class AdminValues(NamedTuple):
     refused: frozenset[str]
 
 
+REQUIRE_ADMIN_CONFIG = "NC_MCP_REQUIRE_ADMIN_CONFIG"
+
+
+class AdminConfigUnavailable(Exception):
+    """The managed ExApp has no authoritative startup policy yet."""
+
+
 async def read_values(
     *, env: Mapping[str, str] | None = None, client: httpx.AsyncClient | None = None
 ) -> dict[str, str]:
     """Return the stored admin values as raw strings, or an empty result.
 
-    One attempt and no retry loop, like every other outgoing call of this project (D-37).
-    The keys that carry no value are simply absent, and every failure is an empty dictionary
-    plus one log line rather than an exception.
+    One attempt per call. Managed startup retries AdminConfigUnavailable before serving.
+    Unmanaged startup retains the single-read fallback described below.
 
     The difference to the data key read path, spelled out because it is the whole reason
     this function exists next to ``crypto._read_key``: an invented data key makes every
@@ -223,6 +233,7 @@ async def read_values(
         )
         return {}
 
+    required = env is not None and env.get(REQUIRE_ADMIN_CONFIG) == "1"
     url = f"{settings.base_url}{EXAPP_CONFIG_PATH}{CONFIG_READ_SUFFIX}"
     if client is None:
         client = shared_client()
@@ -233,9 +244,14 @@ async def read_values(
             headers=_headers(settings),
         )
     except httpx.HTTPError:
+        if required:
+            raise AdminConfigUnavailable("transport") from None
         # No value of the request is repeated here: the headers carry the app secret.
         logger.error("the ExApp configuration at %s could not be read, the environment stays", url)
         return {}
+
+    if required and response.status_code != 200:
+        raise AdminConfigUnavailable(f"HTTP {response.status_code}")
 
     if response.status_code == httpx.codes.UNAUTHORIZED:
         # The one failure of this read that is expected, and it is measured rather than
@@ -273,11 +289,25 @@ async def read_values(
     try:
         payload = response.json()
     except ValueError:
+        if required:
+            raise AdminConfigUnavailable("invalid JSON") from None
         logger.error("the answer to the admin value read was not JSON, the environment stays")
         return {}
 
+    if required:
+        ocs = payload.get("ocs") if isinstance(payload, dict) else None
+        meta = ocs.get("meta") if isinstance(ocs, dict) else None
+        if (
+            not isinstance(meta, dict)
+            or meta.get("status") != "ok"
+            or meta.get("statuscode") not in (100, 200)
+        ):
+            raise AdminConfigUnavailable("invalid OCS status")
+
     values = _config_values(payload)
     if values is None:
+        if required:
+            raise AdminConfigUnavailable("invalid OCS data")
         # An unreadable envelope is never an empty one: a silent empty result would look
         # exactly like an administrator who configured nothing (T-05-02).
         logger.error("the admin value answer could not be read, so it is not treated as empty")
