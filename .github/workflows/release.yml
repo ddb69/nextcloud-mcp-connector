@@ -28,12 +28,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64 --load -t "$IMAGE:test-$GITHUB_SHA" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
           test "$(curl -sS -o /dev/null -w '%{http_code}' 'https://ghcr.io/token?service=ghcr.io&scope=repository:ddb69/mcp_connector:pull')" = 403
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:test-$GITHUB_SHA"
-          ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:test-$GITHUB_SHA")
-          digest=${ref##*@}
+          gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility' || true
+          docker buildx build --platform linux/amd64 --push --metadata-file "$RUNNER_TEMP/build.json" -t "$IMAGE:test-$GITHUB_SHA" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
   pull:
