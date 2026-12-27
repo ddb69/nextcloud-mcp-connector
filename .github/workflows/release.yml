@@ -7,7 +7,7 @@ on:
         default: true
 permissions: {}
 env:
-  IMAGE: ghcr.io/ddb69/mcp_connector
+  IMAGE: ghcr.io/ddb69/nextcloud-mcp-connector
 jobs:
   registry:
     if: github.repository == 'ddb69/nextcloud-mcp-connector' && github.actor == 'ddb69' && github.ref == 'refs/heads/feature/deck-safe-deploy' && !inputs.dry_run && vars.CONNECTOR_DEPLOY != 'enabled'
@@ -22,14 +22,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Require anonymous pull denial and publish test image
+      - name: Reserve empty package and require private visibility before upload
         id: push
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
+          gh api /users/ddb69/packages/container/mcp_connector --jq '[.visibility,.version_count,.repository.full_name,.created_at]'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' 'https://ghcr.io/token?service=ghcr.io&scope=repository:ddb69/nextcloud-mcp-connector:pull')" = 403
+          printf 'FROM scratch\nCMD ["/noop"]\n' | docker buildx build --provenance=false --push -t "$IMAGE:visibility-check" - || echo 'Reservation failed'
+          visibility=$(gh api /users/ddb69/packages/container/nextcloud-mcp-connector --jq '.visibility')
           echo "Package visibility $visibility"
           test "$visibility" = private
           docker buildx build --platform linux/amd64 --push --metadata-file "$RUNNER_TEMP/build.json" -t "$IMAGE:test-$GITHUB_SHA" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
@@ -54,5 +57,5 @@ jobs:
           docker pull "$IMAGE@$DIGEST"
           test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE@$DIGEST")" = "$GITHUB_SHA"
           test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE@$DIGEST")" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          test "$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')" = private
+          test "$(gh api /users/ddb69/packages/container/nextcloud-mcp-connector --jq '.visibility')" = private
           echo "$DIGEST private" >> "$GITHUB_STEP_SUMMARY"
