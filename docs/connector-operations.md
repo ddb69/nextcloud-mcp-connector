@@ -74,12 +74,12 @@ this process. Never trigger it to deploy this service.
 
 The daemon owner needs system Python 3 with PyJWT and cryptography available
 under /usr/bin/python3 -I, a synchronized clock, HTTPS access to GitHub's OIDC
-keys and public commit API, and free space for the archive and imported image.
+keys and public commit API, and free space for the tar file and imported image.
 The restricted key only invokes gate.sh. The first line carries the commit,
-image ID, archive SHA-256 and a short-lived GitHub OIDC token. Its audience
+image ID, tar file SHA-256 and a short-lived GitHub OIDC token. Its audience
 binds these values and the operation. Never log the header. The helper validates
 the signature, lifetime, repository ID, workflow, event, hosted runner and
-commit, then checks the archive (512 MiB maximum), loads it privately, verifies
+commit, then checks the tar file (512 MiB maximum), loads it privately, verifies
 the labels and checks main again before promotion. Signature or network errors
 stop delivery before cutover. No public transparency service is involved.
 
@@ -95,7 +95,7 @@ Only after separate approval create the service owner’s marker with
 `install -m 0600 /dev/null /home/ouroboros/.local/lib/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
 `enabled`. Only a protected main push with passing checks transfers the image. The activation
 job serializes updates and rejects stale revisions. The host also locks. The job
-summary binds commit to image ID and archive checksum. No tags or store releases are triggered.
+summary binds commit to image ID and tar file checksum. No tags or store releases are triggered.
 The next authorized merge can deploy. Do not replay old runs.
 
 ## Checks and recovery
