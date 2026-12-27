@@ -177,7 +177,7 @@ async def create_card(
     if description:
         body["description"] = description
     if duedate:
-        body["duedate"] = check_duedate(duedate)
+        body["duedate"] = instant(duedate).isoformat()
 
     response = await client.post(
         api_url(creds, f"/boards/{board}/stacks/{stack}/cards"),
@@ -221,7 +221,7 @@ async def update_card(
         "order": current.get("order", DEFAULT_CARD_ORDER),
         "archived": bool(current.get("archived", False)),
         "deletedAt": current.get("deletedAt", 0),
-        "duedate": check_duedate(duedate)
+        "duedate": instant(duedate).isoformat()
         if duedate
         else (None if duedate == "" else current.get("duedate")),
     }

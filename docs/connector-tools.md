@@ -13,7 +13,7 @@ See [Deck](deck-management.md) for filters, payloads and result fields.
 - `fetch(id)`
 - `contacts_search(query, limit)`
 - `prepare_context(query, detail)`
-- `deck_browse(level, board_id, stack_id, limit, archived, offset, filters)`
+- [`deck_browse` parameters including the active-card selector](deck-examples.json)
 - `deck_create_card(board_id, stack_id, title, description, duedate)`
 - `deck_manage(action, board_id, values)`
 - `files_search(query, folder, limit, cursor)`

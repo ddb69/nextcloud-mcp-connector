@@ -194,3 +194,7 @@ async def test_completion_and_due_roundtrip(
         assert result["stackId"] == stack
         assert not result["archived"]
         assert bool(result["duedate"]) == bool(date)
+        if date:
+            assert deck_client.instant(result["duedate"]) == deck_client.instant(
+                "2027-01-01T11:00Z"
+            )

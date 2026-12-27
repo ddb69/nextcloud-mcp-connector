@@ -1,0 +1,39 @@
+[
+  {
+    "name": "deck_browse",
+    "arguments": {
+      "level": "cards",
+      "board_id": "2",
+      "stack_id": "11",
+      "limit": 10,
+      "archived": false,
+      "offset": 0,
+      "filters": "{\"done\":false}"
+    }
+  },
+  {
+    "name": "deck_browse",
+    "arguments": {
+      "level": "cards",
+      "board_id": "2",
+      "archived": true,
+      "filters": "{\"done\":true}"
+    }
+  },
+  {
+    "name": "deck_manage",
+    "arguments": {
+      "action": "archive_card",
+      "board_id": "2",
+      "values": "{\"stack_id\":\"11\",\"card_id\":\"101\"}"
+    }
+  },
+  {
+    "name": "deck_manage",
+    "arguments": {
+      "action": "unarchive_card",
+      "board_id": "2",
+      "values": "{\"stack_id\":\"11\",\"card_id\":\"101\"}"
+    }
+  }
+]

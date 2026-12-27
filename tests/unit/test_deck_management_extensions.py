@@ -261,7 +261,9 @@ async def test_verified_fields(
         assert result[field] == before[field]
     assert bool(result["done"]) == (done if done is not None else bool(initial))
     assert result["duedate"] == (
-        date + (":00+02:00" if "07-" in date else ":00+01:00") if date else None
+        ("2027-07-01T08:00:00+00:00" if "07-" in date else "2027-01-01T09:00:00+00:00")
+        if date
+        else None
     )
 
 

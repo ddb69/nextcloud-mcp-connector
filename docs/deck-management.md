@@ -58,11 +58,11 @@ status or deadline changes and returns Deck's object (raw done timestamp or null
 An error after PUT can mean the server applied the change. Reread before retrying.
 This API has no atomic compare-and-swap here. Avoid concurrent edits.
 
-The stack name, completion and archive flag are independent. Deck can change done
+The stack name, completion and active-card status are independent. Deck can change done
 on crossing an automatic completion column. The connector refuses such moves.
 Use level stacks to see is_done_column if supported. A stack merely named Erledigt
-has no special meaning. Use archive_card/unarchive_card separately. Archived cards
-may be read-only. The connector never unarchives to edit.
+has no special meaning. Use the [separate actions](deck-examples.json) to put cards aside or restore them.
+Cards put aside may be read-only. Editing never restores them automatically.
 
 For update_card supply duedate as ISO 8601, e.g. 2027-07-14T16:30:00+02:00.
 An empty string clears it. Omission preserves it. deck_create_card accepts an
@@ -74,8 +74,8 @@ deck_browse returns level, count, results and when truncated, truncated=true plu
 next_offset. Pass next_offset as offset with the same arguments. Default limit 50,
 range 1–200. Offsets refer to live results, so changes can shift pages.
 Cards include canonical card:board:stack:card ID, title, stack, URL, color, order,
-archived, done (boolean or null), optional done_at and duedate. No descriptions
-are returned by this search. Use archived=true for archived cards only.
+active-card selection flag, done (boolean or null), optional done_at and duedate. No descriptions
+are returned by this search. See [both selections](deck-examples.json) for active cards and cards put aside.
 Use board_id="*" for accessible active boards. It scans in board order until a
 lookahead match is found. Deck sends an entire stack collection per board.
 Errors propagate instead of silently omitting results.
@@ -94,7 +94,7 @@ Set level="cards", board_id and optionally stack_id. Pass filters as a JSON
 | Has date, label ID, user UID, title or description substring (case-insensitive) | `{"due":"any","label":"7","user":"alex","text":"release"}` |
 
 Overdue compares the deadline with the current instant. It does not imply open.
-Date filters do not change the default archive selection.
+Date filters do not change the default selection of active cards.
 
 After deployment a workspace admin should refresh the existing custom MCP app's
 tool list in workspace app settings, review the changed schemas and permissions,

@@ -193,7 +193,7 @@ cat state.json
 
 If the helper itself is unavailable, acquire the same lock, select the verified
 image/config pair from the protected backup, and restore only the connector.
-Load the baseline archive first with `docker image load -i PATH` if missing.
+Load the baseline image backup first with `docker image load -i PATH` if missing.
 
 ```bash
 cd /opt/nc-mcp
