@@ -224,6 +224,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
+          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --platform linux/amd64 --push \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
@@ -232,6 +234,8 @@ jobs:
           digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
+          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
           echo "$GITHUB_SHA $digest" >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
@@ -260,6 +264,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          visibility=$(gh api /users/ddb69/packages/container/mcp_connector --jq '.visibility')
+          [[ "$visibility" == private ]] || { echo "::error::Private GHCR package required"; exit 1; }
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$SSH_USER" == ouroboros ]]
           [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT <= 65535 )) || exit 1
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]

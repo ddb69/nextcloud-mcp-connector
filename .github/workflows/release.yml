@@ -1,44 +1,88 @@
-name: Private GHCR verification
+# SPDX-FileCopyrightText: 2026 street1983nk
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Publish a release: build the multi arch image, push it to ghcr.io under the tag
+# that matches info.xml <version>, and attach the signed store archive to the
+# GitHub release. This is the phase 5 counterpart of the cacheonly build in ci.yml
+# (D-25): here, and only here, the image is pushed.
+#
+# Two ways in:
+#   - push a tag v<version>: the real release, builds, pushes and publishes.
+#   - run it by hand (workflow_dispatch) with dry_run=true (the default): builds the
+#     multi arch image WITHOUT pushing and builds the store archive WITHOUT a
+#     release, so the workflow itself can be tested without publishing anything.
+#
+# The store submission stays a manual step: it needs the private signing key that
+# belongs to the merged CSR certificate, which is not a repository secret. See
+# docs/store-submission.md.
+name: release
+
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
+        description: "Build only, do not push the image or publish a release"
         type: boolean
         default: true
-permissions: {}
-env:
-  IMAGE: ghcr.io/ddb69/mcp_connector
+
+permissions:
+  contents: write
+  packages: write
+
 jobs:
-  registry:
-    if: github.repository == 'ddb69/nextcloud-mcp-connector' && github.actor == 'ddb69' && github.ref == 'refs/heads/feature/deck-safe-deploy' && !inputs.dry_run && vars.CONNECTOR_DEPLOY != 'enabled'
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
     steps:
-      - name: Withdraw only the two new public test packages from this run series
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v7
+
+      - name: Decide dry run and version
+        id: cfg
+        # A tag push is always a real release. A manual run is a dry run unless the
+        # operator unticks the box. The version comes from the tag on a tag push and
+        # from info.xml on a manual run, and a tag must match info.xml <version>,
+        # because the store version and the pulled image tag have to be the same.
         run: |
-          set -eu
-          for pkg in mcp_connector nextcloud-mcp-connector; do
-            api="/users/ddb69/packages/container/$pkg"
-            p=$(gh api "$api")
-            v=$(gh api "$api/versions")
-            if [ "$pkg" = mcp_connector ]; then
-              stamp=2026-12-27T01:41:27
-              echo "$v" | jq -e 'length == 1 and (.[0].metadata.container.tags | length == 0)' >/dev/null
-            else
-              stamp=2026-12-27T01:44:5
-              echo "$v" | jq -e 'length == 1 and .[0].metadata.container.tags == ["visibility-check"]' >/dev/null
+          xml="$(grep -oP '(?<=<version>)[^<]+' appinfo/info.xml)"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [[ "$tag" != "$xml" ]]; then
+              echo "tag $tag does not match info.xml <version> $xml" >&2
+              exit 1
             fi
-            echo "$p" | jq -e --arg stamp "$stamp" '.repository.full_name == "ddb69/nextcloud-mcp-connector" and .visibility == "public" and .version_count == 1 and (.created_at | startswith($stamp))' >/dev/null
-            digest=$(echo "$v" | jq -er '.[0].name')
-            echo "::add-mask::$digest"
-            token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:ddb69/$pkg:pull" | jq -er '.token')
-            echo "::add-mask::$token"
-            curl -sSI -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json' -o /dev/null -w "Anonymous manifest before removal $pkg %{http_code}\n" "https://ghcr.io/v2/ddb69/$pkg/manifests/$digest"
-            gh api --method DELETE "$api"
-            echo "Withdrawn $pkg"
-          done
+            echo "dry=false" >> "$GITHUB_OUTPUT"
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+            echo "version=$xml" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ghcr.io
+        if: ${{ steps.cfg.outputs.dry == 'false' }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the multi arch image (push only on a real release)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.cfg.outputs.dry == 'false' }}
+          tags: ghcr.io/${{ github.repository_owner }}/mcp_connector:${{ steps.cfg.outputs.version }}
+
+      - name: Build the store archive
+        run: scripts/build_store_release.sh "${{ steps.cfg.outputs.version }}"
+
+      - name: Attach the archive to the GitHub release
+        if: ${{ steps.cfg.outputs.dry == 'false' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/mcp_connector-${{ steps.cfg.outputs.version }}.tar.gz
