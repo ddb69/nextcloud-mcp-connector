@@ -126,7 +126,18 @@ def receive(stream, mode):
             config = bundle.extractfile(entry["Config"])
             if config is None:
                 raise ValueError("Missing config")
-            check("sha256:" + hashlib.sha256(config.read()).hexdigest() == image)
+            # Docker 29 with the containerd store identifies images by the
+            # OCI descriptor. Classic Docker uses the image config digest.
+            if "sha256:" + hashlib.sha256(config.read()).hexdigest() != image:
+                index = bundle.extractfile("index.json")
+                if index is None:
+                    raise ValueError("Missing OCI index")
+                (descriptor,) = json.load(index)["manifests"]
+                check(descriptor["digest"] == image)
+                blob = bundle.extractfile("blobs/sha256/" + image[7:])
+                if blob is None:
+                    raise ValueError("Missing manifest blob")
+                check("sha256:" + hashlib.sha256(blob.read()).hexdigest() == image)
         docker("image", "load", "-i", str(archive), timeout=180)
     loaded = json.loads(docker("image", "inspect", image))[0]
     check(loaded["Id"] == image and loaded["Architecture"] == "amd64")
