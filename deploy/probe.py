@@ -27,9 +27,13 @@ async def verify(client):
 
 
 async def probe():
-    config = json.loads(await anyio.Path("/opt/nc-mcp/probe.json").read_text())
+    config = json.loads(await anyio.to_thread.run_sync(sys.stdin.readline))
     url = config["url"]
-    if urlsplit(url).scheme != "https" or not config["authorization"]:
+    if (
+        urlsplit(url).scheme != "https"
+        or not config["authorization"].startswith("Basic ")
+        or url != "https://cloud.tharra.com/exapps/mcp_connector/mcp"
+    ):
         raise ValueError("invalid probe config")
     async with httpx2.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as http:
         challenge = await http.post(

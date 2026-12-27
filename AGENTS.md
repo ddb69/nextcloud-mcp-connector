@@ -6,7 +6,10 @@
 
 ## Connector workflow
 
-- Develop on approved feature branches and submit reviewed pull requests to main.
+- Follow the [Ouroboros decision](https://github.com/ddb69/ouroboros/blob/main/ENTSCHEIDUNGEN.md)
+  on branching. Use shared development for solo work and a PR with green checks to main.
+  Reserve feature branches for parallel development or blocked releases. No second
+  developer approval is required for solo work.
   Never merge, tag, change production, activate delivery or enable auto-merge without
   explicit owner approval. After initial approval, authorized main merges run CI delivery.
 - Preserve the existing MCP endpoint, grants, tool budget and calling conventions.

@@ -36,13 +36,25 @@ def test_digest_only(value):
         activate.candidate(value)
 
 
-def test_drift(monkeypatch):
-    monkeypatch.setenv("CONNECTOR_IMAGE", "unused")
-    monkeypatch.setattr(
-        activate, "compose", lambda *_: '{"services":{"connector":{"image":"img"}}}'
-    )
-    with pytest.raises(ValueError, match="drift"):
-        activate.select({"image": "img", "checksum": "other"})
+def test_drift(tmp_path):
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.environment({"Config": {}, "HostConfig": {}, "Mounts": []})
+    (tmp_path / "checksums.json").write_text("{}")
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.verify_backup(tmp_path)
+
+
+def test_locked_recovery(monkeypatch, tmp_path):
+    monkeypatch.setattr(activate, "ROOT", tmp_path)
+    (tmp_path / "enabled").touch()
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.recover({}, "recover")
+
+
+def test_disabled_deployment(monkeypatch, tmp_path):
+    monkeypatch.setattr(activate, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="unexpected"):
+        activate.deploy({})
 
 
 @pytest.mark.anyio

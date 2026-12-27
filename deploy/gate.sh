@@ -1,5 +1,8 @@
 #!/bin/bash
-set -eu
+set -euo pipefail
+[[ "${SSH_ORIGINAL_COMMAND:-}" == activate ]]
 IFS= read -r -t 10 -n 73 digest
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-printf '%s\n' "$digest" | sudo -n /usr/bin/python3 -I /opt/nc-mcp/activate.py
+IFS= read -r -t 10 -n 2049 token
+[[ -n "$token" && ${#token} -lt 2048 ]]
+printf '%s\n%s\n' "$digest" "$token" | sudo -n -u ouroboros /usr/bin/python3 -I /opt/nc-mcp/activate.py

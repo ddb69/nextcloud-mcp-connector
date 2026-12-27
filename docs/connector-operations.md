@@ -1,209 +1,132 @@
-# Connector delivery and recovery
+# Release and recovery of the AppAPI connector
 
-## Scope and trust boundary
+## Audited topology
 
-The existing Dockerfile builds the locked Python environment, starts the ExApp by default
-and runs as UID 10001. The test, NC35, staging, OpenDesk and HaRP Compose files are
-lab topologies. **Never use them to replace a live installation.** The delivery overlay
-changes one image on a previously audited Compose service called `connector`.
-This requires Linux amd64, Docker Compose v2, /usr/bin/docker, Python >=3.10,
-an independent SSH administrator and a recoverable, persistent configuration.
-If AppAPI manages this container, a different service name is used, or there is no
-Compose project, stop before activation. First review a matching adapter or migration
-with the owner. Never start a second connector against the same storage.
+The ExApp runs as UID 10001 in the rootless Docker daemon of the service account
+(UID 1004). AppAPI owns registration, runtime options and credentials. HaRP connects
+to its own FRP client in the connector. Apache forwards /exapps/ to local HaRP.
+Keep the existing public URL, registered version, hostname, host network, named
+volume, AppAPI environment, restart policy and OOM adjustment. No production Compose
+project exists. The Compose files in this repository are lab topologies.
 
-PR checks run without production credentials. After protection of main (required
-review and passing unit, image, integration, exapp checks, no direct pushes), an
-authorized merge triggers the same checks. Only a push to main in the named repository
-with the variable CONNECTOR_DEPLOY set to enabled can publish. No tag is created.
-The existing signed release workflow stays separate. CI publishes an amd64 image
-to the existing GHCR package with the commit SHA, records the digest and passes only
-the digest over SSH. The server accepts a fixed registry and image name. Restrict
-package writers to trusted release principals. A stolen deployment key could select
-another existing digest in this package. Disable the key and gate on compromise.
-The server never executes code uploaded through the deployment SSH account.
+The Dockerfile and deploy/activate.py define the image and runtime contract.
+The helper accepts only the audited environment keys and transfers the AppAPI values
+locally via a temporary mode-private directory on the runtime filesystem. Image
+defaults come from the new image. The FRP client certificates and local CA directory
+must be copied before start. start.sh regenerates frpc.toml. Never commit inspect
+output, volume contents, credentials or certificate bundles.
 
-## Mandatory preflight with the server owner
+Only use this procedure for compatible code-only updates with unchanged AppAPI
+metadata, schema, data format and permissions. AppAPI registration updates and
+migrations require a separate release decision. Never overlap an AppAPI redeploy,
+certificate rotation or application update with this procedure. Validate the public
+route and AppAPI registration again after first cutover. Check docker diff against
+the known certificate paths, generated frpc.toml and temporary files before each
+release. Resolve new manual edits in review. Do not patch live containers.
 
-The live host has **not** been reconciled. Keep both gates closed until all of these
-checks, including a restore rehearsal on an isolated copy, are signed off.
-Use an administrator session independent of MCP. Never paste raw inspect output,
-Compose rendering, environment values or file contents in issues, logs or chat.
+## First setup after owner approval
 
-```bash
-docker compose ls
-docker ps --format '{{.Names}} {{.Image}} {{.Ports}}'
-read -r -p 'Verified connector container name: ' C
-docker inspect -f '{{.Image}} {{.Config.User}} {{.HostConfig.RestartPolicy.Name}}' "$C"
-docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.project.config_files"}}' "$C"
-docker inspect -f '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' "$C"
-docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$C"
-docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$C" | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'
-docker diff "$C"
-docker image inspect -f '{{.Id}} {{.RepoDigests}} {{.Architecture}}' "$(docker inspect -f '{{.Image}}' "$C")"
-```
+1. Apply deploy/main-protection.json to the repository's main branch protection
+   endpoint only after checking current rules. Require the four GitHub Actions
+   checks, current base, PR and resolved conversations. Zero additional approvals
+   for solo work. No force pushes, deletion or admin bypass. Keep the existing PR.
+2. Check the restricted login's effective sshd policy, trusted authorized key
+   locations, absence of alternate login paths and existing privileges. From a
+   reviewed root-owned checkout, run `bash deploy/install.sh /secure/path/key.pub`
+   as administrator. This only installs the locked account, root-owned forced key,
+   gate and helpers. sudo permits one exact no-argument invocation as the existing
+   daemon owner. No root Docker socket, group grant, sshd edit or system restart.
+   Recheck with `sudo -l -U nc-mcp-deploy` and an independent admin session. Only
+   install reviewed helper updates while both gates are off.
+3. As the daemon owner, provision a one-line JSON file named probe.json under
+   ~/.local/state/nc-mcp with mode 0600. Set url to the existing public MCP endpoint
+   and authorization to a complete Basic header for a dedicated limited Nextcloud
+   reader with an app password and Deck access. Use a secret manager. Never reuse
+   the personal interactive profile in unattended deployment. No OAuth refresh
+   token is required. Rotate the app password under explicit approval, retest
+   before revocation and stop on authentication failure.
+4. As that owner, run `/usr/bin/python3 -I /opt/nc-mcp/activate.py baseline`.
+   No service stop. The helper saves the image, original inspect data, certificates
+   and volume in a private staging directory, compares two volume captures, verifies
+   checksums and promotes the completed backup. Run in a quiet window. Equality
+   cannot guarantee database consistency under concurrent writes. For a database
+   with active writers require an application-consistent snapshot before activation.
+   Keep the private baseline directory, state and probe configuration in encrypted
+   off-host backup. Include current Apache vhost, HaRP configuration, certificates
+   and Nextcloud/AppAPI configuration in the host backup. Never restore unrelated
+   components during connector rollback. Keep the baseline image locally for probes.
+5. Check authenticated probe, image pull permissions, recovery rehearsal and SMTP
+   settings. Test that the restricted key cannot run arbitrary commands. Account for
+   a brief interruption during the same-name switch. Do not enable either gate yet.
 
-Compare all changed container paths (including Python modules, entrypoint, TLS,
-FRP and health scripts), bind mounts and host files against the exact image and
-repository revision. Inspect command, proxy rules, endpoint, DNS, authentication,
-flags, port bindings, named volumes, networks, UID, secrets and effective configuration
-privately. Check for running container edits even when the image tag matches.
-Reconcile every unexplained change in review. Securely preserve originals and a
-consistent backup of volumes, OAuth store, keys, certificates, Compose inputs and
-proxy settings. Keep the existing instance serving. Reject anonymous volumes,
-privileged containers, Docker socket mounts, writable host code or unreviewed migrations.
-Include the reviewed non-secret host configuration in version control before enabling.
-Use absolute stable bind paths and explicit existing network/volume names. Preserve
-the original project name with top-level `name`. Keep secrets outside Git. Store each
-approved configuration in a separate immutable root-owned directory. Do not overwrite
-old files or rotate keys during a rollout. Rendered Compose drift blocks deployment.
-Content of bind-mounted files requires a separate inventory. Recheck before each
-configuration change. Deployments only replace the image.
+## Actions settings
 
-## One-time setup after explicit authorization
+Use repository secrets SSH_HOST, SSH_PORT, SSH_USER (nc-mcp-deploy), SSH_PRIVATE_KEY
+(dedicated), SSH_KNOWN_HOSTS (independently verified pin), MAIL_USERNAME and
+MAIL_PASSWORD. Set repository variables MAIL_FROM and MAIL_TO to approved Hydra
+addresses. SMTP submission uses mail.tharra.com port 587 and verified STARTTLS.
+Notification failure fails a separate job and cannot trigger rollback.
+The GHCR package must grant this repository Actions access. Publishing needs package
+write. Pulling uses a short-lived read-only job token via SSH stdin and a temporary
+Docker config on the runtime filesystem. Never store a PAT on the host. A stolen
+deployment key alone must not grant registry access. Limit package writers and
+review workflow changes. Any existing digest of the fixed package could be selected
+by a caller with key and package access.
 
-From a trusted checkout of the reviewed revision as administrator, with uv already
-installed and the host Python available, prepare the fixed helper and isolated SDK.
-Review paths before running. Never execute these commands from CI.
-
-```bash
-set -eu
-umask 077
-D=/opt/nc-mcp
-install -d -m 0700 "$D" "$D/configs" "$D/configs/base"
-install -m 0600 deploy/activate.py deploy/probe.py deploy/image.yml pyproject.toml uv.lock "$D/"
-install -o root -g root -m 0755 deploy/gate.sh /usr/local/sbin/nc-mcp-gate
-(cd "$D" && uv sync --frozen --no-dev --no-install-project --python 3.13)
-id nc-mcp-deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/bash nc-mcp-deploy
-id nc-mcp-deploy
-install -d -o root -g root -m 0755 /etc/ssh/nc-mcp
-printf '%s\n' 'nc-mcp-deploy ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/nc-mcp/activate.py' > "$D/sudoers"
-visudo -cf "$D/sudoers"
-install -m 0440 "$D/sudoers" /etc/sudoers.d/nc-mcp
-```
-
-Use a new locked-password account without Docker membership, other sudo grants,
-other authentication paths or user-controlled initialization files. Restrict SSH
-for this user with a reviewed Match block (check effective rules using sshd -T).
-Install only the dedicated public key in /etc/ssh/nc-mcp/authorized_keys as root,
-mode 0644, prefixed with `restrict`. Preserve existing administrator access.
-Validate via `sshd -t` before an authorized reload. Test from a separate session.
-
-```text
-Match User nc-mcp-deploy
-    AuthorizedKeysFile /etc/ssh/nc-mcp/authorized_keys
-    AuthenticationMethods publickey
-    ForceCommand /usr/local/sbin/nc-mcp-gate
-    DisableForwarding yes
-    PermitTTY no
-    PermitUserRC no
-Match all
-```
-
-Place the audited Compose inputs in configs/base/compose.yml and adjacent files.
-Use a stable local baseline tag pinned to the running image, record its ID independently
-and save an offline copy. Ensure the base service renders identically to the live service
-apart from the immutable image reference. Do not continue with unpreserved container edits.
-
-```bash
-cd /opt/nc-mcp
-ID=$(docker inspect -f '{{.Image}}' "$C")
-TAG=nc-mcp-baseline:${ID#sha256:}
-docker image tag "$ID" "$TAG"
-docker image save -o "baseline-${ID#sha256:}.tar" "$TAG"
-printf '{"image":"%s","config":"base"}\n' "$TAG" > baseline.json
-printf 'base\n' > approved-config
-```
-
-Set probe.json (root 0600) via the host's secret manager with keys `url` (unchanged
-public HTTPS MCP URL) and `authorization` (complete Authorization header value for
-a dedicated least-privilege reader). No GitHub token or production user session here.
-Confirm that an unauthenticated initialize returns 401/403. A short-lived OAuth token
-requires secure renewal outside this helper before every deployment and recovery.
-If no suitable authentication exists, keep deployment disabled pending a reviewed
-renewal mechanism. Never enable an alternate auth mode to make a probe pass.
-Check host access to GHCR, using read-only credentials in root's Docker credential
-store only if required. Test the current configuration without replacing anything.
-
-```bash
-cd /opt/nc-mcp
-.venv/bin/python -I probe.py
-/usr/bin/python3 -I activate.py baseline
-cat state.json
-```
-
-Baseline checks the running image and protocol and refuses to overwrite an existing
-state. Inspect state locally only. Rehearse failed health, rollback and independent
-restoration with isolated credentials and non-production storage. Recheck the proxy
-routes to this exact instance and that no DNS, TLS or host security exceptions are needed.
-
-## Actions settings and first release
-
-Reuse repository secrets where already appropriate. Do not extract or replace values.
-
-| Secret | Purpose |
-| --- | --- |
-| SSH_HOST, SSH_PORT | Verified server name and SSH port |
-| SSH_USER | nc-mcp-deploy |
-| SSH_PRIVATE_KEY | Dedicated key restricted to the gate |
-| SSH_KNOWN_HOSTS | Host key verified independently, host or [host]:port for custom ports |
-| MAIL_USERNAME, MAIL_PASSWORD | Existing SMTP submission account |
-
-Use repository variables MAIL_FROM and MAIL_TO for approved sender and recipient.
-Use Hydra's mail.tharra.com port 587 with validated STARTTLS. Confirm the existing
-mail account permits the sender. No new account is required by the code. Automatic
-GITHUB_TOKEN needs package write for publish only. Check Actions and package access.
-The independent notify job reports run, attempt, time in Berlin, commit, digest,
-activation and rollback outcome. A mail failure fails that job without rolling back.
-For an interrupted SSH session, check state directly. A cancelled workflow cannot
-guarantee delivery of mail.
-
-Only with explicit owner authorization create the server gate using
+Only after separate approval create the root-owned marker with
 `install -m 0600 /dev/null /opt/nc-mcp/enabled` and set CONNECTOR_DEPLOY to
-`enabled` in Actions variables. The next reviewed main push can now deploy.
-Changing the variable alone does not trigger a run. Do not rerun an old release.
-Disable the variable and remove the server marker to suspend automation.
+`enabled`. Only a protected main push with passing checks publishes. The activation
+job serializes updates and rejects stale revisions. The host also locks. The job
+summary binds commit to immutable digest. No tags or store releases are triggered.
+The next authorized merge can deploy. Do not replay old runs.
 
-## Rollback and SSH recovery
+## Checks and recovery
 
-GitHub serializes activations and rejects stale main revisions. The host also locks.
-Before switching, the helper checks the old configuration, running image and MCP,
-then pulls the digest. Compose updates only connector with --no-deps, no builds,
-no volume deletion. Each check allows five attempts six seconds apart, a 25-second
-probe limit, and checks container identity, running state and health if defined.
-The SDK initializes, lists tools and reads one file listing and one Deck board page.
-Failed activation or verification triggers exactly one attempt with the saved image
-and configuration, followed by the same checks. No persistent data migration or
-automatic volume restoration is attempted. state.json advances atomically only on
-success. A failed rollback requires immediate administrator attention.
+The candidate is created and configured before the old container is stopped. The
+original remains available by container ID under a retained name. Both share the
+persistent volume and never intentionally run together. The helper verifies the
+image and configuration, running state and Docker health. The baseline SDK checks
+anonymous rejection, authenticated initialization, tool discovery, files_list
+and deck_browse over HTTPS. Up to seven attempts, eight seconds apart, 30 seconds
+per probe. Failed promotion attempts one rollback and repeats the checks. The
+state.json file advances atomically on success. A failed rollback or lost SSH
+result requires independent verification. Retained stopped containers include
+secrets. Review retention and disk space manually, never globally prune.
 
-From an independent admin SSH session after disabling automation, verify the host and
-state, then choose **one** recovery operation. No ChatGPT or working MCP required
-to start the container. A failed external check still requires investigation.
+For independent recovery, disable CONNECTOR_DEPLOY, have the administrator move
+/opt/nc-mcp/enabled outside that path, confirm no active release and log in over
+SSH as the rootless daemon owner. Inspect state.json locally. Run **one** command.
 
 ```bash
-cd /opt/nc-mcp
-test ! -e enabled || mv enabled disabled
-cat state.json
-# Interrupted or failed deployment, restore last recorded good release
-/usr/bin/python3 -I activate.py recover
-# Alternatively, after a successful but defective release, restore previous
-/usr/bin/python3 -I activate.py previous
+# Last recorded good container after interruption or failed rollback
+/usr/bin/python3 -I /opt/nc-mcp/activate.py recover
+# Prior release after a successful but defective deployment
+/usr/bin/python3 -I /opt/nc-mcp/activate.py previous
+# Total loss only, with verified private baseline on a replacement daemon
+/usr/bin/python3 -I /opt/nc-mcp/activate.py rebuild
 ```
 
-If the helper itself is unavailable, acquire the same lock, select the verified
-image/config pair from the protected backup, and restore only the connector.
-Load the baseline image backup first with `docker image load -i PATH` if missing.
+Rebuild refuses existing service names or volumes. Never remove live storage to
+make this check pass. Restore host routing and AppAPI services independently first.
+Container start precedes the public probe, so recovery can proceed when MCP is down.
+If the helper itself is unavailable, under the same exclusive deploy.lock verify
+both container IDs against state.json and transaction.json, then use the existing
+rootless Docker context and the verified IDs in an admin session.
 
 ```bash
-cd /opt/nc-mcp
+cd ~/.local/state/nc-mcp
 exec 9>deploy.lock
 flock -n 9 || exit 1
-export CONNECTOR_IMAGE=$(python3 -c 'import json; print(json.load(open("baseline.json"))["image"])')
-docker compose --project-directory "$PWD/configs/base" -f configs/base/compose.yml -f image.yml up -d --no-deps --no-build --pull never connector
-.venv/bin/python -I probe.py
+# Only if a failed candidate still occupies the name
+docker stop "$FAILED_ID"
+docker rename "$FAILED_ID" "retained-$FAILED_ID"
+# Only if the selected original was renamed
+docker rename "$GOOD_ID" nc_app_mcp_connector
+docker start "$GOOD_ID"
+docker inspect -f '{{.Image}} {{.State.Health.Status}}' "$GOOD_ID"
 ```
 
-Compare the resulting image ID, network, proxy and storage with the original inventory.
-Reconcile the state file under administrator review before enabling automation again.
-Never use global pruning, compose down, or remove volumes.
+Reconcile state and independently verify the endpoint before reopening the gates.
+Never log raw inspect output. The disposable CI rehearsal uses synthetic data and
+a simulated probe failure. It exercises container rollback, successful promotion,
+manual reversion and reconstruction from the saved image, certificates and volume.

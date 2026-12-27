@@ -1,3 +1,0 @@
-services:
-  connector:
-    image: ${CONNECTOR_IMAGE:?immutable image required}

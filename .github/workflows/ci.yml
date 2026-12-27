@@ -28,9 +28,10 @@ jobs:
         run: |
           uv run python -m compileall -q src scripts deploy tests
           bash -n deploy/gate.sh
+          bash -n deploy/install.sh
           docker compose -f compose.test.yml config -q
           HP_SHARED_KEY=$(openssl rand -hex 32) docker compose -f compose.exapp.yml config -q
-          CONNECTOR_IMAGE=example:test docker compose -p probe -f deploy/image.yml config -q
+          python3 -m json.tool deploy/main-protection.json >/dev/null
       - name: Lint
         run: uv run ruff check .
       - name: Format check
@@ -70,6 +71,11 @@ jobs:
         # workflow at all. cacheonly keeps the build honest without producing an artifact
         # that someone could mistake for a release.
         run: docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly .
+
+      - name: Rehearse AppAPI container recovery on the disposable runner
+        run: |
+          docker buildx build --platform linux/amd64 --load -t connector-check:local .
+          python3 -m deploy.rehearse
 
   exapp:
     runs-on: ubuntu-latest
@@ -199,7 +205,7 @@ jobs:
         run: docker compose -f compose.test.yml logs --tail=200
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
+    if: github.ref_protected && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ddb69/nextcloud-mcp-connector' && vars.CONNECTOR_DEPLOY == 'enabled'
     needs: [unit, image, exapp, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -237,6 +243,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      packages: read
     outputs:
       result: ${{ steps.ssh.outputs.result }}
     steps:
@@ -263,7 +270,7 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
           rc=0
-          status=$(printf '%s\n' "$DIGEST" | ssh -F /dev/null -T -p "$SSH_PORT" -i "$key" \
+          status=$(printf '%s\n%s\n' "$DIGEST" "$GH_TOKEN" | ssh -F /dev/null -T -p "$SSH_PORT" -i "$key" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=15 \
             -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o UserKnownHostsFile="$hosts" \
             "$SSH_USER@$SSH_HOST" activate) || rc=$?
